@@ -8,11 +8,11 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1-0.20250404203927-76690c660834
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/hybridgroup/yzma v1.34.0
-	github.com/ollama/ollama v0.40.18
+	github.com/ollama/ollama v0.40.19
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/subosito/gotenv v1.6.0
-	github.com/vladimirvivien/litertlm-go v0.8.1
+	github.com/vladimirvivien/litertlm-go v0.8.2
 	go.etcd.io/bbolt v1.5.0
 	golang.org/x/term v0.48.0
 	google.golang.org/grpc v1.85.0
