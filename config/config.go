@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +20,6 @@ import (
 
 	"edgebot/internal/atomicfile"
 
-	"github.com/ollama/ollama/api"
 	"github.com/spf13/viper"
 	"github.com/subosito/gotenv"
 )
@@ -889,18 +887,23 @@ func GetAllAvailableModels() []ModelInfo {
 }
 
 func GetAvailableModels() ([]ModelInfo, error) {
-	client, err := api.ClientFromEnvironment()
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(ollamaTagsEndpoint())
 	if err != nil {
-		return nil, fmt.Errorf("failed to create Ollama client: %w", err)
+		return nil, fmt.Errorf("failed to list models: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to list models: unexpected status %s", resp.Status)
 	}
 
-	models, err := client.List(context.Background())
-	if err != nil {
+	var payload ollamaTagsResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("failed to list models: %w", err)
 	}
 
 	var modelList []ModelInfo
-	for _, model := range models.Models {
+	for _, model := range payload.Models {
 		modelList = append(modelList, ModelInfo{
 			Name:     model.Name,
 			Provider: "ollama",
@@ -908,6 +911,24 @@ func GetAvailableModels() ([]ModelInfo, error) {
 	}
 
 	return modelList, nil
+}
+
+type ollamaTagsResponse struct {
+	Models []struct {
+		Name string `json:"name"`
+	} `json:"models"`
+}
+
+// ollamaTagsEndpoint builds the Ollama /api/tags URL from OLLAMA_HOST, applying
+// the same default host and scheme handling as the official Ollama client.
+func ollamaTagsEndpoint() string {
+	host := strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
+	if host == "" {
+		host = "http://localhost:11434"
+	} else if !strings.Contains(host, "://") {
+		host = "http://" + host
+	}
+	return strings.TrimSuffix(host, "/") + "/api/tags"
 }
 
 func SelectModel() error {
