@@ -83,6 +83,7 @@ edgebot models pull <repo> [model] [mmproj]
 edgebot models link <model> <mmproj>
 edgebot agents [--set <agent>]
 edgebot skills [--pull <git-url>]
+edgebot skills delete <name>...
 edgebot stats [--reset]
 edgebot context [--prompt] [--agents] [--skills]
 edgebot config [flags]

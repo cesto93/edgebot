@@ -37,11 +37,26 @@ var skillsCmd = &cobra.Command{
 	},
 }
 
+var skillsDeleteCmd = &cobra.Command{
+	Use:     "delete <name>...",
+	Aliases: []string{"rm", "remove"},
+	Short:   "Delete a skill by name",
+	Long: `Delete the skill(s) with the given name(s) from ~/.agents/skills and
+./skills. A name matches either the skill directory name or the name in
+the SKILL.md frontmatter (the NAME shown by 'edgebot skills'); when the
+same name exists in both locations, both copies are deleted.`,
+	Args: cobra.MinimumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runSkillsDelete(args)
+	},
+}
+
 func init() {
 	skillsCmd.Flags().StringVar(&skillsPullRepo, "pull", "",
 		"install skills from a git repository before listing\n"+
 			"(shallow-clones <repo>, copies every directory containing a\n"+
 			"SKILL.md into ~/.agents/skills; existing skills are updated)")
+	skillsCmd.AddCommand(skillsDeleteCmd)
 	rootCmd.AddCommand(skillsCmd)
 }
 
@@ -101,6 +116,108 @@ func runSkills() error {
 	}
 
 	return nil
+}
+
+// runSkillsDelete deletes the named skills regardless of the skills toggle
+// in config, so a disabled skill can still be removed.
+func runSkillsDelete(names []string) error {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	initLogger(cfg)
+
+	deleted, err := deleteSkills(names, llm.GetSkills(true))
+	for _, dir := range deleted {
+		fmt.Printf("Deleted %s\n", dir)
+	}
+	return err
+}
+
+// deleteSkills removes every discovered skill matching any of names. A name
+// matches either the SKILL.md frontmatter name (SkillInfo.Name) or the skill
+// directory name, so both the name shown by `edgebot skills` and the
+// directory installed by --pull work. When the same name exists in both the
+// global and the repo-level skills directory, both copies are removed.
+// All names are resolved and validated before anything is deleted, so an
+// unknown or invalid name leaves every skill untouched. It returns the
+// deleted skill directories (possibly partial when a removal fails).
+func deleteSkills(names []string, skills []llm.SkillInfo) ([]string, error) {
+	var targets []string
+	seen := make(map[string]struct{})
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, fmt.Errorf("skill name must not be empty")
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			return nil, fmt.Errorf("invalid skill name %q", name)
+		}
+		matched := false
+		for _, s := range skills {
+			dir := filepath.Clean(filepath.Dir(s.Path))
+			if s.Name != name && filepath.Base(dir) != name {
+				continue
+			}
+			matched = true
+			if _, ok := seen[dir]; !ok {
+				seen[dir] = struct{}{}
+				targets = append(targets, dir)
+			}
+		}
+		if !matched {
+			return nil, skillNotFoundError(name, skills)
+		}
+	}
+
+	for _, dir := range targets {
+		if err := validateSkillDir(dir); err != nil {
+			return nil, err
+		}
+	}
+
+	var deleted []string
+	for _, dir := range targets {
+		if err := os.RemoveAll(dir); err != nil {
+			return deleted, fmt.Errorf("failed to delete skill %s: %w", dir, err)
+		}
+		deleted = append(deleted, dir)
+	}
+	return deleted, nil
+}
+
+// validateSkillDir guards the RemoveAll in deleteSkills: dir must be a
+// skill directory (<skills-root>/<name>) holding a SKILL.md file, so a
+// stale or hand-built SkillInfo can never direct deletion outside a
+// skills directory.
+func validateSkillDir(dir string) error {
+	if dir == "" || dir == "." || dir == string(filepath.Separator) ||
+		filepath.Base(filepath.Dir(dir)) != "skills" {
+		return fmt.Errorf("refusing to delete %q: not a skill directory", dir)
+	}
+	info, err := os.Stat(filepath.Join(dir, skillFileName))
+	if err != nil {
+		return fmt.Errorf("refusing to delete %q: no %s found: %w", dir, skillFileName, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("refusing to delete %q: %s is a directory", dir, skillFileName)
+	}
+	return nil
+}
+
+func skillNotFoundError(name string, skills []llm.SkillInfo) error {
+	if len(skills) == 0 {
+		return fmt.Errorf("skill %q not found: no skills found (~/.agents/skills, ./skills)", name)
+	}
+	available := make([]string, 0, len(skills))
+	seen := make(map[string]struct{})
+	for _, s := range skills {
+		if _, ok := seen[s.Name]; !ok {
+			seen[s.Name] = struct{}{}
+			available = append(available, s.Name)
+		}
+	}
+	return fmt.Errorf("skill %q not found (available: %s)", name, strings.Join(available, ", "))
 }
 
 // pullSkills shallow-clones the git repo and installs every directory that

@@ -146,8 +146,9 @@ Persistent `--debug` flag on the root command. `cmd.initLogger(cfg)` temporarily
 
 ## Skills command (cmd/skills.go)
 
-- Usable as `edgebot skills`
+- Usable as `edgebot skills`, `edgebot skills --pull <git-url>`, or `edgebot skills delete <name>...` (aliases `rm`/`remove`)
 - Lists `llm.GetSkills(cfg.Skills)` in a table (NAME, DESCRIPTION, PATH)
+- `delete` resolves names against `llm.GetSkills(true)` (works even when `skills` is disabled), matching the SKILL.md frontmatter name or the directory name in either `~/.agents/skills` or `./skills` (both copies deleted when duplicated); names are validated (non-empty, no `/\`, `.`/`..`) and every target's `SKILL.md` is checked under a `skills` root before any removal, so an unknown name deletes nothing
 - Warns when `skills` is disabled in config
 - `--pull <git-url>` shallow-clones the repo (`git clone --depth 1`, via the shared `execCommand` mock) and installs every directory containing a `SKILL.md` into `~/.agents/skills/`; existing skills with the same dir name are replaced (reported as Updated), then the list prints. Handles both `skills/<name>/SKILL.md` repos (e.g. run-llama/llamaparse-agent-skills) and root-level skill dirs
 

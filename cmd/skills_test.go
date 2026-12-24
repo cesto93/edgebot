@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"edgebot/llm"
 )
 
 func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {
@@ -200,6 +202,139 @@ func TestPullSkills(t *testing.T) {
 			}
 		})
 	}
+}
+
+// deleteSkillFixture creates <root>/skills/<dir>/SKILL.md plus an extra
+// file and returns the SkillInfo discovery would report for it.
+func deleteSkillFixture(t *testing.T, root, dir, name string) llm.SkillInfo {
+	t.Helper()
+	skillDir := filepath.Join(root, "skills", dir)
+	writeTestFile(t, filepath.Join(skillDir, skillFileName),
+		"---\nname: "+name+"\ndescription: x\n---\nbody\n", 0644)
+	writeTestFile(t, filepath.Join(skillDir, "extra.txt"), "data", 0644)
+	return llm.SkillInfo{Name: name, Path: filepath.Join(skillDir, skillFileName)}
+}
+
+func skillExists(t *testing.T, skill llm.SkillInfo) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Dir(skill.Path))
+	return err == nil
+}
+
+func TestDeleteSkills(t *testing.T) {
+	t.Run("deletes by frontmatter name", func(t *testing.T) {
+		skill := deleteSkillFixture(t, t.TempDir(), "alpha-dir", "Alpha")
+		deleted, err := deleteSkills([]string{"Alpha"}, []llm.SkillInfo{skill})
+		if err != nil {
+			t.Fatalf("deleteSkills() error = %v", err)
+		}
+		if len(deleted) != 1 || deleted[0] != filepath.Dir(skill.Path) {
+			t.Fatalf("deleteSkills() = %v, want [%s]", deleted, filepath.Dir(skill.Path))
+		}
+		if skillExists(t, skill) {
+			t.Error("skill directory still exists after delete")
+		}
+	})
+
+	t.Run("deletes by directory name", func(t *testing.T) {
+		skill := deleteSkillFixture(t, t.TempDir(), "alpha-dir", "Alpha")
+		if _, err := deleteSkills([]string{"alpha-dir"}, []llm.SkillInfo{skill}); err != nil {
+			t.Fatalf("deleteSkills() error = %v", err)
+		}
+		if skillExists(t, skill) {
+			t.Error("skill directory still exists after delete")
+		}
+	})
+
+	t.Run("deletes same-named skill in both locations", func(t *testing.T) {
+		global := deleteSkillFixture(t, filepath.Join(t.TempDir(), ".agents"), "alpha", "alpha")
+		local := deleteSkillFixture(t, t.TempDir(), "alpha", "alpha")
+		deleted, err := deleteSkills([]string{"alpha"}, []llm.SkillInfo{global, local})
+		if err != nil {
+			t.Fatalf("deleteSkills() error = %v", err)
+		}
+		if len(deleted) != 2 {
+			t.Fatalf("deleteSkills() = %v, want 2 deleted dirs", deleted)
+		}
+		if skillExists(t, global) || skillExists(t, local) {
+			t.Error("skill directory still exists after delete")
+		}
+	})
+
+	t.Run("duplicate names delete once", func(t *testing.T) {
+		skill := deleteSkillFixture(t, t.TempDir(), "alpha-dir", "Alpha")
+		deleted, err := deleteSkills([]string{"Alpha", "alpha-dir", "Alpha"}, []llm.SkillInfo{skill})
+		if err != nil {
+			t.Fatalf("deleteSkills() error = %v", err)
+		}
+		if len(deleted) != 1 {
+			t.Fatalf("deleteSkills() = %v, want 1 deleted dir", deleted)
+		}
+	})
+
+	t.Run("unknown name deletes nothing", func(t *testing.T) {
+		skill := deleteSkillFixture(t, t.TempDir(), "alpha", "alpha")
+		deleted, err := deleteSkills([]string{"alpha", "nope"}, []llm.SkillInfo{skill})
+		if err == nil || !strings.Contains(err.Error(), `skill "nope" not found`) ||
+			!strings.Contains(err.Error(), "available: alpha") {
+			t.Fatalf("deleteSkills() error = %v, want not-found listing available skills", err)
+		}
+		if len(deleted) != 0 {
+			t.Fatalf("deleteSkills() = %v, want nothing deleted", deleted)
+		}
+		if !skillExists(t, skill) {
+			t.Error("skill was deleted despite the unknown name")
+		}
+	})
+
+	t.Run("no skills found", func(t *testing.T) {
+		if _, err := deleteSkills([]string{"alpha"}, nil); err == nil ||
+			!strings.Contains(err.Error(), "no skills found") {
+			t.Fatalf("deleteSkills() error = %v, want no-skills error", err)
+		}
+	})
+
+	t.Run("invalid names delete nothing", func(t *testing.T) {
+		skill := deleteSkillFixture(t, t.TempDir(), "alpha", "alpha")
+		for _, name := range []string{"", " ", ".", "..", "../alpha", "a/b", `a\b`} {
+			if _, err := deleteSkills([]string{name}, []llm.SkillInfo{skill}); err == nil {
+				t.Errorf("deleteSkills(%q) succeeded, want error", name)
+			}
+		}
+		if !skillExists(t, skill) {
+			t.Error("skill was deleted for an invalid name")
+		}
+	})
+
+	t.Run("refuses directory without SKILL.md", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, "skills", "ghost")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		skill := llm.SkillInfo{Name: "ghost", Path: filepath.Join(dir, skillFileName)}
+		if _, err := deleteSkills([]string{"ghost"}, []llm.SkillInfo{skill}); err == nil ||
+			!strings.Contains(err.Error(), "refusing to delete") {
+			t.Fatalf("deleteSkills() error = %v, want refusal", err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("directory was deleted despite refusal: %v", err)
+		}
+	})
+
+	t.Run("refuses directory outside a skills root", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, "other", "alpha")
+		writeTestFile(t, filepath.Join(dir, skillFileName), "body\n", 0644)
+		skill := llm.SkillInfo{Name: "alpha", Path: filepath.Join(dir, skillFileName)}
+		if _, err := deleteSkills([]string{"alpha"}, []llm.SkillInfo{skill}); err == nil ||
+			!strings.Contains(err.Error(), "not a skill directory") {
+			t.Fatalf("deleteSkills() error = %v, want refusal", err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("directory was deleted despite refusal: %v", err)
+		}
+	})
 }
 
 func TestGlobalSkillsDir(t *testing.T) {
