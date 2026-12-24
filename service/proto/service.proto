@@ -81,6 +81,9 @@ message ChatRequest {
   // think_effort is the unified reasoning-effort level
   // (none, minimal, low, medium, high, xhigh, max; empty = provider default).
   string think_effort = 12;
+  // context_size is the llamacpp context window in tokens
+  // (0 = provider default; ignored by other providers).
+  int32 context_size = 13;
 }
 
 message ChatResponse {

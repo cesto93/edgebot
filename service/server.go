@@ -64,9 +64,10 @@ func (s *Server) Chat(ctx context.Context, req *proto.ChatRequest) (*proto.ChatR
 			Provider:    req.Provider,
 			Backend:     req.Backend,
 			ThinkEffort: think,
+			ContextSize: int(req.ContextSize),
 		}
 	} else {
-		agent = llm.NewAgentForSession(req.Agent, req.Model, req.Provider, req.Tools, req.Backend, req.AgentFiles, req.Skills, think)
+		agent = llm.NewAgentForSession(req.Agent, req.Model, req.Provider, req.Tools, req.Backend, req.AgentFiles, req.Skills, think, int(req.ContextSize))
 	}
 
 	executor := &ServiceExecutor{

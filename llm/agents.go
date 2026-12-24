@@ -18,6 +18,9 @@ type Agent struct {
 	Backend    string
 	// ThinkEffort is the unified reasoning-effort level ("" = provider default).
 	ThinkEffort ThinkEffort
+	// ContextSize is the llamacpp context window in tokens (0 = default;
+	// ignored by other providers, which manage their own context).
+	ContextSize int
 }
 
 // GetAllTools returns the full list of tools for the agent.
@@ -378,10 +381,11 @@ func NewAgentFor(agentName, model, provider string, cfgTools map[string]bool) *A
 // the session's inference backend, think effort, AGENTS.md support, and
 // skills support settings. The chat agent is conversation-only, so it skips
 // AGENTS.md and skills context entirely to keep the prompt minimal.
-func NewAgentForSession(agentName, model, provider string, cfgTools map[string]bool, backend string, agentFiles, skills bool, thinkEffort ThinkEffort) *Agent {
+func NewAgentForSession(agentName, model, provider string, cfgTools map[string]bool, backend string, agentFiles, skills bool, thinkEffort ThinkEffort, contextSize int) *Agent {
 	a := NewAgentFor(agentName, model, provider, cfgTools)
 	a.Backend = backend
 	a.ThinkEffort = thinkEffort
+	a.ContextSize = contextSize
 	if GetAgentDef(agentName).Name == "chat" {
 		return a
 	}

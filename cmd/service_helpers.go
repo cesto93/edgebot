@@ -27,6 +27,7 @@ func chatRequestFromConfig(cfg *config.Config, messages []llm.Message) service.C
 		Confirm:         cfg.Shell.Confirm,
 		AllowedCommands: append([]string(nil), cfg.Shell.AllowedCommands...),
 		ThinkEffort:     cfg.LLM.ThinkEffort,
+		ContextSize:     cfg.LLM.ContextSize,
 	}
 }
 

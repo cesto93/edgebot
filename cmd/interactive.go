@@ -51,6 +51,7 @@ func PrintConfig() {
 		thinkEffort = "(provider default)"
 	}
 	fmt.Printf("Think Effort: %s%s%s\n", ColorGreen, thinkEffort, ColorReset)
+	fmt.Printf("Context Size: %s%d%s\n", ColorGreen, cfg.LLM.ContextSize, ColorReset)
 	fmt.Printf("Confirm Commands: %s%v%s\n", ColorGreen, cfg.Shell.Confirm, ColorReset)
 	fmt.Printf("Allowed Commands: %s%s%s\n", ColorGreen, strings.Join(cfg.Shell.AllowedCommands, ","), ColorReset)
 	fmt.Printf("Command Timeout: %s%v%s\n", ColorGreen, cfg.Shell.CommandTimeout, ColorReset)

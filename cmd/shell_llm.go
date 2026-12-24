@@ -188,7 +188,7 @@ func (m *ShellModel) ElaborateMessage(reqID uint64) {
 		}
 	}
 
-	agent := llm.NewAgentForSession(m.cfg.Agent, m.cfg.LLM.Model, m.cfg.LLM.Provider, m.cfg.Tools, m.cfg.LitertLM.Backend, m.cfg.AgentFiles, m.cfg.Skills, llm.ThinkEffort(m.cfg.LLM.ThinkEffort))
+	agent := llm.NewAgentForSession(m.cfg.Agent, m.cfg.LLM.Model, m.cfg.LLM.Provider, m.cfg.Tools, m.cfg.LitertLM.Backend, m.cfg.AgentFiles, m.cfg.Skills, llm.ThinkEffort(m.cfg.LLM.ThinkEffort), m.cfg.LLM.ContextSize)
 
 	executor := &ShellExecutorForLLM{m: m}
 
@@ -327,6 +327,9 @@ func (m *ShellModel) runStructuredMessage(ctx context.Context, reqID uint64, mes
 	caller := llm.NewProviderCallerRawWithThink(m.cfg.LLM.Provider, m.cfg.LLM.Model, llm.NoopExecutor{}, llm.ThinkEffort(m.cfg.LLM.ThinkEffort))
 	if lc, ok := caller.(*llm.LitertLMCaller); ok {
 		lc.Backend = m.cfg.LitertLM.Backend
+	}
+	if lc, ok := caller.(*llm.LlamacppCaller); ok {
+		lc.CtxSize = m.cfg.LLM.ContextSize
 	}
 	resultMessages, err := caller.CallStructured(ctx, systemPrompt, messages, nil, responseFormat)
 	if err != nil {

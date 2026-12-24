@@ -28,6 +28,7 @@ var configCmd = &cobra.Command{
   edgebot config --read-denylist ".env,*.pem,~/.ssh/*"
   edgebot config --backend gpu
   edgebot config --think-effort low
+  edgebot config --context-size 16384
   edgebot config --add-cmd "hello=say hello world"
   edgebot config --rm-cmd "hello"
   edgebot config --enable-tool WriteFile
@@ -162,6 +163,15 @@ var configCmd = &cobra.Command{
 			changed = true
 		}
 
+		if fl.Changed("context-size") {
+			v, _ := fl.GetInt("context-size")
+			if v <= 0 {
+				return fmt.Errorf("--context-size must be positive (e.g. 8192, 16384)")
+			}
+			cfg.LLM.ContextSize = v
+			changed = true
+		}
+
 		if fl.Changed("enable-tool") {
 			v, _ := fl.GetString("enable-tool")
 			if !isKnownTool(v) {
@@ -235,6 +245,7 @@ func init() {
 	configCmd.Flags().StringSlice("read-denylist", nil, "Comma-separated paths/globs that ReadFile must not read")
 	configCmd.Flags().String("backend", "", "LiteRT-LM inference backend (cpu, gpu)")
 	configCmd.Flags().String("think-effort", "", "Reasoning effort (none, minimal, low, medium, high, xhigh, max; empty = provider default)")
+	configCmd.Flags().Int("context-size", 0, "llamacpp context window in tokens (e.g. 16384; larger needs more RAM)")
 	configCmd.Flags().String("enable-tool", "", "Enable a tool by name")
 	configCmd.Flags().String("disable-tool", "", "Disable a tool by name")
 	configCmd.Flags().String("add-cmd", "", "Add a custom command (format: name=prompt)")

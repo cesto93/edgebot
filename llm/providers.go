@@ -134,6 +134,9 @@ func (a *Agent) CallLLM(ctx context.Context, executor ToolExecutor, messages []M
 	if lc, ok := caller.(*LitertLMCaller); ok {
 		lc.Backend = a.Backend
 	}
+	if lc, ok := caller.(*LlamacppCaller); ok {
+		lc.CtxSize = a.ContextSize
+	}
 	prompt := a.Prompt
 	if a.AgentFiles != "" {
 		prompt = prompt + "\n\n" + a.AgentFiles

@@ -47,6 +47,11 @@ type LLMConfig struct {
 	OCRMMProj   string   `mapstructure:"ocr_mmproj" yaml:"ocr_mmproj,omitempty"`
 	InputTypes  []string `mapstructure:"input_types" yaml:"input_types,omitempty"`
 	ThinkEffort string   `mapstructure:"think_effort" yaml:"think_effort,omitempty"`
+	// ContextSize is the llamacpp inference context window in tokens
+	// (llamacpp only; other providers ignore it). Larger values need more
+	// RAM for the KV cache; values above the model's trained context
+	// length are clamped at load. Zero means DefaultContextSize.
+	ContextSize int `mapstructure:"context_size" yaml:"context_size,omitempty"`
 }
 
 // ShellConfig holds the interactive/execution safety settings.
@@ -110,6 +115,10 @@ var loadEnvFunc = loadEnv
 // defaultCommandTimeout is the default bound for a single RunCommand call.
 const defaultCommandTimeout = 2 * time.Minute
 
+// DefaultContextSize is the default llamacpp context window (in tokens) when
+// llm.context_size is unset or invalid.
+const DefaultContextSize = 16384
+
 var defaultTools = map[string]bool{
 	"RunCommand": true,
 	"WriteFile":  true,
@@ -129,9 +138,10 @@ func defaultConfig() *Config {
 		AgentFiles: true,
 		Skills:     true,
 		LLM: LLMConfig{
-			Provider:   "ollama",
-			Model:      "granite4:3b-h",
-			InputTypes: []string{"text"},
+			Provider:    "ollama",
+			Model:       "granite4:3b-h",
+			InputTypes:  []string{"text"},
+			ContextSize: DefaultContextSize,
 		},
 		Shell: ShellConfig{
 			Confirm:         true,
@@ -162,6 +172,7 @@ func registerDefaults(v *viper.Viper) {
 	v.SetDefault("skills", d.Skills)
 	v.SetDefault("llm.provider", d.LLM.Provider)
 	v.SetDefault("llm.model", d.LLM.Model)
+	v.SetDefault("llm.context_size", d.LLM.ContextSize)
 	v.SetDefault("shell.confirm", d.Shell.Confirm)
 	v.SetDefault("shell.allowed_commands", d.Shell.AllowedCommands)
 	v.SetDefault("shell.command_timeout", d.Shell.CommandTimeout)
@@ -253,6 +264,7 @@ func LoadConfig() (*Config, error) {
 			}
 
 			applyEnvOverrides(defaultCfg)
+			normalizeContextSize(defaultCfg)
 
 			return defaultCfg, nil
 		}
@@ -266,6 +278,7 @@ func LoadConfig() (*Config, error) {
 	config.ConfigFile = v.ConfigFileUsed()
 
 	applyEnvOverrides(&config)
+	normalizeContextSize(&config)
 
 	if config.Tools == nil {
 		config.Tools = cloneTools()
@@ -295,6 +308,7 @@ func LoadConfig() (*Config, error) {
 //	LLM_DECISION_MODEL overrides llm.decision_model (the `edgebot decide` default)
 //	LLM_OCR_MODEL    overrides llm.ocr_model (the `edgebot ocr` default)
 //	LLM_OCR_MMPROJ   overrides llm.ocr_mmproj (vision projector for the OCR model)
+//	LLM_CONTEXT_SIZE overrides llm.context_size (llamacpp context window)
 //	LITERTLM_BACKEND overrides litertlm.backend
 func applyEnvOverrides(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("LITERTLM_BACKEND")); v != "" {
@@ -320,6 +334,23 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("LLM_PROVIDER")); v != "" {
 		cfg.LLM.Provider = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("LLM_CONTEXT_SIZE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.LLM.ContextSize = n
+		} else {
+			slog.Warn("invalid LLM_CONTEXT_SIZE, ignoring it", "value", v)
+		}
+	}
+}
+
+// normalizeContextSize resets a non-positive llm.context_size to the default
+// so an explicit 0/negative in config.yaml cannot disable the context cap.
+func normalizeContextSize(cfg *Config) {
+	if cfg.LLM.ContextSize <= 0 {
+		slog.Warn("invalid llm.context_size, using default",
+			"value", cfg.LLM.ContextSize, "default", DefaultContextSize)
+		cfg.LLM.ContextSize = DefaultContextSize
 	}
 }
 

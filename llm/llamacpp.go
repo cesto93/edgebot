@@ -23,6 +23,7 @@ type LlamacppCaller struct {
 	MaxTokens int
 	// CtxSize overrides the inference context size; <=0 means
 	// llamacppDefaultCtxSize. OCR needs a larger window for dense pages.
+	// Values above the model's trained context length are clamped at init.
 	CtxSize int
 	// MMProj is an explicit vision projector filename/path. Empty means
 	// resolve it from the model name (then a unique projector).
@@ -36,20 +37,24 @@ type LlamacppCaller struct {
 	// an on/off thinking switch, not graded effort.
 	ThinkEffort ThinkEffort
 
-	once      sync.Once
-	initErr   error
-	lctx      llama.Context
-	llm       llama.Model
-	vocab     llama.Vocab
-	smplr     llama.Sampler
-	template  string
-	libDir    string
-	modelDir  string
-	mtmdCtx   mtmd.Context
-	hasVision bool
+	once    sync.Once
+	initErr error
+	// effectiveCtxSize is the context size resolved at init (CtxSize or the
+	// default, clamped to the model's trained context length). Zero until
+	// initialize runs.
+	effectiveCtxSize int
+	lctx             llama.Context
+	llm              llama.Model
+	vocab            llama.Vocab
+	smplr            llama.Sampler
+	template         string
+	libDir           string
+	modelDir         string
+	mtmdCtx          mtmd.Context
+	hasVision        bool
 }
 
-const llamacppDefaultCtxSize = 4096
+const llamacppDefaultCtxSize = config.DefaultContextSize
 const llamacppDefaultMaxTokens = 2048
 
 // Repetition penalty for the default sampler chain: pure greedy decoding
@@ -241,12 +246,26 @@ func imagesPresent(messages []Message) bool {
 	return false
 }
 
-// ctxSize returns the inference context size for this caller.
+// ctxSize returns the inference context size for this caller: the size
+// resolved (and clamped to the model's trained length) at init when available,
+// else the configured override, else the default.
 func (l *LlamacppCaller) ctxSize() int {
+	if l.effectiveCtxSize > 0 {
+		return l.effectiveCtxSize
+	}
 	if l.CtxSize > 0 {
 		return l.CtxSize
 	}
 	return llamacppDefaultCtxSize
+}
+
+// clampContextSize caps a requested context size at the model's trained
+// context length (train <= 0 means unknown: no clamp).
+func clampContextSize(requested, train int) int {
+	if train > 0 && requested > train {
+		return train
+	}
+	return requested
 }
 
 func (l *LlamacppCaller) generate(ctx context.Context, prompt string, smplr llama.Sampler) ([]Message, error) {
@@ -526,6 +545,13 @@ func (l *LlamacppCaller) initialize() error {
 
 	l.vocab = llama.ModelGetVocab(llm)
 
+	requested := l.ctxSize()
+	l.effectiveCtxSize = clampContextSize(requested, int(llama.ModelNCtxTrain(llm)))
+	if l.effectiveCtxSize != requested {
+		slog.Warn("llamacpp: context size exceeds the model's context length, clamping",
+			"requested", requested, "model_context_length", l.effectiveCtxSize)
+	}
+
 	ctxParams := llama.ContextDefaultParams()
 	ctxParams.NCtx = uint32(l.ctxSize())
 	ctxParams.NBatch = uint32(l.ctxSize())
@@ -554,7 +580,8 @@ func (l *LlamacppCaller) initialize() error {
 	slog.Debug("llamacpp: initialized successfully",
 		"model", filepath.Base(modelPath),
 		"template", l.template,
-		"vision", l.hasVision)
+		"vision", l.hasVision,
+		"ctx_size", l.ctxSize())
 
 	return nil
 }

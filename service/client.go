@@ -36,6 +36,9 @@ type ChatRequest struct {
 	// ThinkEffort is the unified reasoning-effort level
 	// ("": provider default).
 	ThinkEffort string
+	// ContextSize is the llamacpp context window in tokens
+	// (0 = provider default; ignored by other providers).
+	ContextSize int
 }
 
 func dial() (*grpc.ClientConn, error) {
@@ -67,6 +70,7 @@ func toProtoRequest(req ChatRequest) *proto.ChatRequest {
 		Confirm:         req.Confirm,
 		AllowedCommands: req.AllowedCommands,
 		ThinkEffort:     req.ThinkEffort,
+		ContextSize:     int32(req.ContextSize),
 	}
 }
 

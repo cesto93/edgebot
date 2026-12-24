@@ -32,6 +32,7 @@ func commitCallLLM(cfg *config.Config, systemPrompt string, messages []llm.Messa
 		Backend:         cfg.LitertLM.Backend,
 		Confirm:         cfg.Shell.Confirm,
 		AllowedCommands: append([]string(nil), cfg.Shell.AllowedCommands...),
+		ContextSize:     cfg.LLM.ContextSize,
 	}
 	return chatWithServiceFallback(context.Background(), req, nil, func() ([]llm.Message, error) {
 		caller := llm.NewProviderCaller(cfg.LLM.Provider, cfg.LLM.Model, llm.NoopExecutor{})
@@ -41,6 +42,7 @@ func commitCallLLM(cfg *config.Config, systemPrompt string, messages []llm.Messa
 		if lc, ok := caller.(*llm.LlamacppCaller); ok {
 			lc.MaxTokens = commitMaxTokens
 			lc.NoThink = true
+			lc.CtxSize = cfg.LLM.ContextSize
 		}
 		return caller.Call(context.Background(), systemPrompt, messages, nil)
 	})
