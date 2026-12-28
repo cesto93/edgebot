@@ -14,6 +14,7 @@ import (
 
 var modelsSet string
 var modelsDelete string
+var modelsLocal bool
 
 var modelsCmd = &cobra.Command{
 	Use:   "models",
@@ -27,6 +28,7 @@ func init() {
 	rootCmd.AddCommand(modelsCmd)
 	modelsCmd.Flags().StringVarP(&modelsSet, "set", "s", "", "Set the current model")
 	modelsCmd.Flags().StringVarP(&modelsDelete, "delete", "d", "", "Delete a locally downloaded model (llamacpp or litertlm)")
+	modelsCmd.Flags().BoolVarP(&modelsLocal, "local", "l", false, "Show only local models (ollama, llamacpp or litertlm)")
 }
 
 func runModels(cmd *cobra.Command) error {
@@ -77,7 +79,12 @@ func runModels(cmd *cobra.Command) error {
 		return nil
 	}
 
-	models := config.GetAllAvailableModels()
+	var models []config.ModelInfo
+	if modelsLocal {
+		models = config.GetLocalModels()
+	} else {
+		models = config.GetAllAvailableModels()
+	}
 	if len(models) == 0 {
 		fmt.Println("No models found.")
 		return nil

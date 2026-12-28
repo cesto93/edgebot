@@ -909,12 +909,33 @@ func GetAllAvailableModels() []ModelInfo {
 	models = append(models, getOpenRouterModelsFunc()...)
 	models = append(models, GetLitertLMModels()...)
 	models = append(models, GetLlamacppModels()...)
+	markOCRModelTypes(models)
+	return models
+}
+
+// GetLocalModels returns the models available locally: the Ollama models
+// installed on the local Ollama server plus the on-disk LiteRT-LM and
+// llamacpp models. The Gemini and OpenRouter cloud catalogues are excluded,
+// so listing local models needs no remote fetch.
+func GetLocalModels() []ModelInfo {
+	var models []ModelInfo
+	if ollamaModels, err := getAvailableModelsFunc(); err == nil {
+		models = append(models, ollamaModels...)
+	}
+	models = append(models, GetLitertLMModels()...)
+	models = append(models, GetLlamacppModels()...)
+	markOCRModelTypes(models)
+	return models
+}
+
+// markOCRModelTypes flags models with "OCR" in the name as OCR models,
+// skipping any whose type was already determined from GGUF metadata.
+func markOCRModelTypes(models []ModelInfo) {
 	for i := range models {
 		if models[i].Type == "" && IsOCRName(models[i].Name) {
 			models[i].Type = ModelTypeOCR
 		}
 	}
-	return models
 }
 
 func GetAvailableModels() ([]ModelInfo, error) {
