@@ -45,6 +45,16 @@ func initLogger(cfg *config.Config) {
 	config.InitLogger(level)
 }
 
+// loadConfig loads the configuration and initializes the logger from it.
+func loadConfig() (*config.Config, error) {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load config: %w", err)
+	}
+	initLogger(cfg)
+	return cfg, nil
+}
+
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Println(err)

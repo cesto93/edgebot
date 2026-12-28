@@ -29,11 +29,10 @@ func init() {
 }
 
 func runAgents(cmd *cobra.Command) error {
-	cfg, err := config.LoadConfig()
+	cfg, err := loadConfig()
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return err
 	}
-	initLogger(cfg)
 
 	if cmd.Flags().Changed("set") {
 		if strings.TrimSpace(agentsSet) == "" {

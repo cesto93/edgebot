@@ -78,11 +78,13 @@ edgebot commands [--run <name> [args...] [-o out.json]]
 edgebot commit [-A] [-d] [--decision-model <name>] [--no-filter]
 edgebot decide --request req.json | --state ... --choice|--score|--noul ...
 edgebot ocr <image|pdf>... [-m model] [--mmproj path] [--mode text|table|formula]
-edgebot models [--set <model>] [--delete <model>]
+edgebot models [--set <model>]
 edgebot models pull <repo> [model] [mmproj]
 edgebot models link <model> <mmproj>
+edgebot models delete <model>
 edgebot agents [--set <agent>]
-edgebot skills [--pull <git-url>]
+edgebot skills
+edgebot skills pull <git-url>
 edgebot skills delete <name>...
 edgebot stats [--reset]
 edgebot context [--prompt] [--agents] [--skills]

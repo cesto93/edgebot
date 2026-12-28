@@ -21,19 +21,24 @@ var skillsHomeDir = os.UserHomeDir
 
 const skillFileName = "SKILL.md"
 
-var skillsPullRepo string
-
 var skillsCmd = &cobra.Command{
 	Use:   "skills",
 	Short: "List all available skills",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if skillsPullRepo != "" {
-			if err := pullSkills(skillsPullRepo); err != nil {
-				return err
-			}
-			fmt.Println()
-		}
 		return runSkills()
+	},
+}
+
+var skillsPullCmd = &cobra.Command{
+	Use:   "pull <repo>",
+	Short: "Install skills from a git repository",
+	Long: `Install skills from a git repository, then list the available skills.
+
+Shallow-clones <repo> and copies every directory containing a SKILL.md
+into ~/.agents/skills; existing skills are updated.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runSkillsPull(args[0])
 	},
 }
 
@@ -52,10 +57,7 @@ same name exists in both locations, both copies are deleted.`,
 }
 
 func init() {
-	skillsCmd.Flags().StringVar(&skillsPullRepo, "pull", "",
-		"install skills from a git repository before listing\n"+
-			"(shallow-clones <repo>, copies every directory containing a\n"+
-			"SKILL.md into ~/.agents/skills; existing skills are updated)")
+	skillsCmd.AddCommand(skillsPullCmd)
 	skillsCmd.AddCommand(skillsDeleteCmd)
 	rootCmd.AddCommand(skillsCmd)
 }
@@ -118,6 +120,15 @@ func runSkills() error {
 	return nil
 }
 
+// runSkillsPull installs skills from repo, then lists the available skills.
+func runSkillsPull(repo string) error {
+	if err := pullSkills(repo); err != nil {
+		return err
+	}
+	fmt.Println()
+	return runSkills()
+}
+
 // runSkillsDelete deletes the named skills regardless of the skills toggle
 // in config, so a disabled skill can still be removed.
 func runSkillsDelete(names []string) error {
@@ -137,7 +148,7 @@ func runSkillsDelete(names []string) error {
 // deleteSkills removes every discovered skill matching any of names. A name
 // matches either the SKILL.md frontmatter name (SkillInfo.Name) or the skill
 // directory name, so both the name shown by `edgebot skills` and the
-// directory installed by --pull work. When the same name exists in both the
+// directory installed by `edgebot skills pull` work. When the same name exists in both the
 // global and the repo-level skills directory, both copies are removed.
 // All names are resolved and validated before anything is deleted, so an
 // unknown or invalid name leaves every skill untouched. It returns the

@@ -13,7 +13,6 @@ import (
 )
 
 var modelsSet string
-var modelsDelete string
 var modelsLocal bool
 
 var modelsCmd = &cobra.Command{
@@ -27,32 +26,13 @@ var modelsCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(modelsCmd)
 	modelsCmd.Flags().StringVarP(&modelsSet, "set", "s", "", "Set the current model")
-	modelsCmd.Flags().StringVarP(&modelsDelete, "delete", "d", "", "Delete a locally downloaded model (llamacpp or litertlm)")
 	modelsCmd.Flags().BoolVarP(&modelsLocal, "local", "l", false, "Show only local models (ollama, llamacpp or litertlm)")
 }
 
 func runModels(cmd *cobra.Command) error {
-	cfg, err := config.LoadConfig()
+	cfg, err := loadConfig()
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-	initLogger(cfg)
-
-	if cmd.Flags().Changed("delete") {
-		if strings.TrimSpace(modelsDelete) == "" {
-			return fmt.Errorf("--delete requires a non-empty model name")
-		}
-		paths, err := config.DeleteLocalModel(modelsDelete)
-		if err != nil {
-			return err
-		}
-		for _, p := range paths {
-			fmt.Printf("Deleted %s\n", p)
-		}
-		if cfg.LLM.Model == modelsDelete {
-			fmt.Printf("Note: %q is still the configured model; run 'edgebot config --model <model>' to pick another.\n", modelsDelete)
-		}
-		return nil
+		return err
 	}
 
 	if cmd.Flags().Changed("set") {
