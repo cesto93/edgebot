@@ -21,6 +21,7 @@ var rootCmd = &cobra.Command{
   edgebot models
   edgebot runtime install litertlm
   edgebot ocr document.pdf
+  edgebot transcribe speech.wav
   edgebot commands --run extract invoice.pdf`,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := RunShell(); err != nil {

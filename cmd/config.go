@@ -19,6 +19,7 @@ var configCmd = &cobra.Command{
   edgebot config --provider gemini --model gemini-2.0-flash
   edgebot config --decision-model lev-1
   edgebot config --ocr-model MiniCPM-OCR-1_0-Q4_K_M
+  edgebot config --asr-model cohere-transcribe-2.0-nano-Q4_K_M
   edgebot config --log-level debug
   edgebot config --agent plan
   edgebot config --agent-files=false
@@ -56,6 +57,9 @@ var configCmd = &cobra.Command{
 			} else if config.IsOCRModel(v) {
 				cfg.LLM.OCRModel = v
 				fmt.Printf("Note: %q is an OCR model; set as the OCR default (used by `edgebot ocr`) instead of the chat model.\n", v)
+			} else if config.IsASRModel(v) {
+				cfg.LLM.ASRModel = v
+				fmt.Printf("Note: %q is an ASR model; set as the ASR default instead of the chat model.\n", v)
 			} else {
 				cfg.LLM.Model = v
 				if !fl.Changed("provider") {
@@ -87,6 +91,15 @@ var configCmd = &cobra.Command{
 				return fmt.Errorf("%q is not an OCR model (pull one with 'edgebot models pull <repo> <model.gguf> [mmproj.gguf]')", v)
 			}
 			cfg.LLM.OCRModel = v
+			changed = true
+		}
+
+		if fl.Changed("asr-model") {
+			v, _ := fl.GetString("asr-model")
+			if v != "" && !config.IsASRModel(v) {
+				return fmt.Errorf("%q is not an ASR model (pull one with 'edgebot models pull <repo> <model.gguf> [mmproj.gguf]')", v)
+			}
+			cfg.LLM.ASRModel = v
 			changed = true
 		}
 
@@ -235,6 +248,7 @@ func init() {
 	configCmd.Flags().String("decision-model", "", "Set default decision model for `edgebot decide` (local System One GGUF)")
 	configCmd.Flags().String("ocr-model", "", "Set default OCR model for `edgebot ocr` (local OCR GGUF)")
 	configCmd.Flags().String("ocr-mmproj", "", "Set the vision projector (mmproj) for the OCR model")
+	configCmd.Flags().String("asr-model", "", "Set default ASR model (local speech-to-text GGUF)")
 	configCmd.Flags().String("agent", "", "Set active agent (build, plan, chat)")
 	configCmd.Flags().Bool("agent-files", false, "Enable or disable AGENTS.md support")
 	configCmd.Flags().Bool("skills", false, "Enable or disable skills (~/.agents/skills, ./skills) support")

@@ -31,6 +31,57 @@ var ocrTemplateMarkers = []string{
 	"Formula Recognition:",
 }
 
+// asrArchRe matches ASR architectures (e.g. "cohere_asr_v2", "whisper").
+// The architecture is the strongest ASR signal: a task-specific speech model
+// is not a chat LLM even though it ships a tokenizer and a chat template.
+var asrArchRe = regexp.MustCompile(`(?i)(^|[^a-z])(asr|whisper)([^a-z]|$)`)
+
+// asrNameRe matches ASR task words in a model name or filename (e.g.
+// "cohere-transcribe-2.0-nano", "whisper-large-v3", "granite-speech-asr").
+// Token-delimited so "whispering" does not match "whisper".
+var asrNameRe = regexp.MustCompile(`(?i)(^|[^a-z0-9])(asr|whisper|transcribe|transcription)([^a-z0-9]|$)`)
+
+// asrTags are general.tags values that mark a task-specific ASR model.
+// Bare "audio" is deliberately excluded: audio-capable chat LLMs carry it too.
+var asrTags = map[string]bool{
+	"automatic-speech-recognition": true,
+	"speech-recognition":           true,
+	"transcription":                true,
+	"hf-asr-leaderboard":           true,
+	"asr":                          true,
+}
+
+// IsASRModelFile reports whether the GGUF file at path is a task-specific ASR
+// (speech-to-text) model. Like OCR models these are not chat LLMs, so the
+// self-describing metadata is probed: the architecture is an ASR arch
+// (verified on ggml-org/cohere-transcribe-2.0-nano-GGUF:
+// general.architecture="cohere_asr_v2", general.tags contains
+// "automatic-speech-recognition"), or the tags/name mark it as ASR. Any
+// read/parse failure returns false so an unknown file is listed as a plain LLM.
+func IsASRModelFile(path string) bool {
+	values, arrays, err := ggufReadValues(path,
+		[]string{"general.architecture", "general.name", "general.basename"},
+		[]string{"general.tags"})
+	if err != nil {
+		slog.Debug("asr metadata scan failed, treating as LLM", "path", path, "err", err)
+		return false
+	}
+	if asrArchRe.MatchString(values["general.architecture"]) {
+		return true
+	}
+	for _, tag := range arrays["general.tags"] {
+		if asrTags[strings.ToLower(tag)] {
+			return true
+		}
+	}
+	for _, key := range []string{"general.name", "general.basename"} {
+		if asrNameRe.MatchString(values[key]) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsOCRModelFile reports whether the GGUF file at path is a task-specific OCR
 // model. OCR models are multimodal too, so input modality cannot distinguish
 // them from a general-purpose vision LLM; instead the self-describing metadata
@@ -65,6 +116,10 @@ func IsOCRModelFile(path string) bool {
 const ggufMaxKV = 100000
 const ggufMaxBytes = 64 << 20
 
+// ggufMaxStringArray bounds how many elements of a wanted string-array key
+// (e.g. general.tags) are read; the rest is skipped.
+const ggufMaxStringArray = 256
+
 // ggufReadBufferSize is the read buffer used by the metadata scanner. Most
 // skipped metadata is a tokenizer array of small length-prefixed strings, so a
 // buffered reader serves them without a syscall per entry.
@@ -95,54 +150,86 @@ func IsDecisionModelFile(path string) bool {
 // returned as empty strings. This keeps the OCR probe cheap: tokenizer arrays
 // and tensor data are skipped, never loaded.
 func ggufStringValues(path string, keys ...string) (map[string]string, error) {
+	values, _, err := ggufReadValues(path, keys, nil)
+	return values, err
+}
+
+// ggufReadValues reads the wanted string keys and string-array keys (e.g.
+// general.tags) from a GGUF file in a single metadata pass. Non-wanted values
+// are skipped, never loaded; wanted arrays are capped at ggufMaxStringArray.
+func ggufReadValues(path string, stringKeys, arrayKeys []string) (map[string]string, map[string][]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 
-	wanted := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		wanted[k] = true
+	wantedStr := make(map[string]bool, len(stringKeys))
+	for _, k := range stringKeys {
+		wantedStr[k] = true
 	}
-	out := make(map[string]string, len(keys))
+	wantedArr := make(map[string]bool, len(arrayKeys))
+	for _, k := range arrayKeys {
+		wantedArr[k] = true
+	}
+	out := make(map[string]string, len(stringKeys))
+	arrays := make(map[string][]string, len(arrayKeys))
 
 	r := newGGUFReader(f)
 	if magic := r.uint32(); magic != 0x46554747 { // "GGUF" little-endian
-		return nil, fmt.Errorf("not a GGUF file")
+		return nil, nil, fmt.Errorf("not a GGUF file")
 	}
 	_ = r.uint32() // version
 	_ = r.uint64() // tensor count
 	nKV := r.uint64()
 	if r.err != nil {
-		return nil, r.err
+		return nil, nil, r.err
 	}
 	if nKV > ggufMaxKV {
-		return nil, fmt.Errorf("implausible metadata count %d", nKV)
+		return nil, nil, fmt.Errorf("implausible metadata count %d", nKV)
 	}
 
 	for range nKV {
 		key := r.str()
 		if r.err != nil {
-			return nil, r.err
+			return nil, nil, r.err
 		}
 		typ := r.uint32()
 		if r.err != nil {
-			return nil, r.err
+			return nil, nil, r.err
 		}
-		if wanted[key] && typ == ggufTypeString {
+		if wantedStr[key] && typ == ggufTypeString {
 			out[key] = r.str()
-			if r.err != nil {
-				return nil, r.err
+		} else if wantedArr[key] && typ == ggufTypeArray {
+			elem := r.uint32()
+			count := r.uint64()
+			if elem == ggufTypeString && r.err == nil {
+				n := count
+				if n > ggufMaxStringArray {
+					n = ggufMaxStringArray
+				}
+				vals := make([]string, 0, n)
+				for range n {
+					vals = append(vals, r.str())
+					if r.err != nil {
+						break
+					}
+				}
+				arrays[key] = vals
+				if count > n && r.err == nil {
+					r.skipArrayElems(elem, count-n)
+				}
+			} else if r.err == nil {
+				r.skipArrayElems(elem, count)
 			}
-			continue
+		} else {
+			r.skipValueOfType(typ)
 		}
-		r.skipValueOfType(typ)
 		if r.err != nil {
-			return nil, r.err
+			return nil, nil, r.err
 		}
 	}
-	return out, nil
+	return out, arrays, nil
 }
 
 func ggufHasKeySuffix(path, suffix string) (bool, error) {

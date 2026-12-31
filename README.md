@@ -78,6 +78,7 @@ edgebot commands [--run <name> [args...] [-o out.json]]
 edgebot commit [-A] [-d] [--decision-model <name>] [--no-filter]
 edgebot decide --request req.json | --state ... --choice|--score|--noul ...
 edgebot ocr <image|pdf>... [-m model] [--mmproj path] [--mode text|table|formula]
+edgebot transcribe <audio-file>... [-m model] [--mmproj path] [-p prompt] [-o out.txt]
 edgebot models [--set <model>]
 edgebot models pull <repo> [model] [mmproj]
 edgebot models link <model> <mmproj>
@@ -172,6 +173,22 @@ PDFs are rasterized page by page with `pdftoppm` (poppler-utils) and OCR'd
 sequentially. The default model comes from `llm.ocr_model`; override it with
 `--model` or set it with `edgebot config --ocr-model <model>`.
 
+Transcribe audio (.wav/.mp3/.flac) to text with a local ASR model (e.g.
+Cohere Transcribe from `ggml-org/cohere-transcribe-2.0-nano-GGUF`):
+
+```bash
+edgebot models pull ggml-org/cohere-transcribe-2.0-nano-GGUF \
+  cohere-transcribe-2.0-nano-Q4_K_M.gguf mmproj-cohere-transcribe-2.0-nano-Q8_0.gguf
+edgebot transcribe speech.wav
+edgebot transcribe meeting.mp3 -o meeting.txt
+```
+
+The default model comes from `llm.asr_model`; override it with `--model` or
+set it with `edgebot config --asr-model <model>`. The audio encoder projector
+linked in `mmproj.json` is used (`--mmproj` overrides). Note the staged
+llamacpp runtime must know the model's architecture — for Cohere Transcribe
+use a recent release: `edgebot runtime install llamacpp --version b13368 --force`.
+
 ## Configuration
 
 The application looks for a `.env` file in:
@@ -196,6 +213,7 @@ llm:
   decision_model: ""       # optional, used by `edgebot decide`
   ocr_model: ""            # optional, used by `edgebot ocr`
   ocr_mmproj: ""           # optional OCR vision projector
+  asr_model: ""            # optional, used by `edgebot transcribe`
   think_effort: ""         # provider default; none/minimal/low/medium/high/xhigh/max
 shell:
   confirm: true
@@ -219,7 +237,7 @@ LITERTLM_BACKEND=cpu
 
 When only `LLM_MODEL` is set, the provider is auto-detected like
 `edgebot config --model` does. `LLM_DECISION_MODEL`, `LLM_OCR_MODEL`,
-`LLM_OCR_MMPROJ` and `LLM_TIMEOUT` (per-request HTTP timeout, default `60s`)
+`LLM_OCR_MMPROJ`, `LLM_ASR_MODEL` and `LLM_TIMEOUT` (per-request HTTP timeout, default `60s`)
 are also recognized.
 
 ### Configuration Options
@@ -228,6 +246,7 @@ are also recognized.
 - **`llm.model`**: The specific model name. For `litertlm`, this is a `.litertlm` filename without extension. For `llamacpp`, this is a GGUF filename (e.g., `granite4-3b-h.Q4_K_M.gguf`).
 - **`llm.ocr_model`**: The default OCR model used by `edgebot ocr`. OCR models are still multimodal (`TYPE=ocr`, input types `text,image`), detected from GGUF metadata or the model name.
 - **`llm.ocr_mmproj`**: Optional vision projector (mmproj) for the OCR model. When unset, the projector linked to the model in `mmproj.json` (written by `models pull`/`models link`) is used; projectors are never guessed from filenames.
+- **`llm.asr_model`**: The default ASR model used by `edgebot transcribe`, e.g. a Cohere Transcribe GGUF. ASR models are task models, not chat LLMs (`TYPE=asr`, input type `audio` when their audio-encoder projector is linked in `mmproj.json`), detected from GGUF metadata (`general.architecture`/`general.tags`) or the model name.
 - **`llm.think_effort`**: Unified reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); empty keeps the provider default.
 - **`litertlm.backend`**: The LiteRT-LM inference backend (`cpu` or `gpu`, default `cpu`).
 - **`shell.confirm`**: If `true`, the application will always ask for confirmation before executing an AI-suggested command.

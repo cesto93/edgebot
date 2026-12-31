@@ -17,12 +17,13 @@ import (
 	"edgebot/config"
 )
 
-// The three llamacpp models installed locally (see 'edgebot models'):
-// one llm, one OCR and one decision model.
+// The llamacpp models installed locally (see 'edgebot models'):
+// one llm, one OCR, one decision and one ASR model.
 const (
 	integrationLLMModel      = "LFM3-1.7B-QAD-Q4_0"
 	integrationOCRModel      = "MiniCPM-OCR-1_0-Q4_K_M"
 	integrationDecisionModel = "d1-2B-Q4_K_M"
+	integrationASRModel      = "cohere-transcribe-2.0-nano-Q4_K_M"
 )
 
 // requireLlamacppModel asserts the model GGUF is installed locally, failing
@@ -73,6 +74,12 @@ func requireOCRMMProj(t *testing.T) string {
 			t.Fatalf("llm.ocr_mmproj %q not found", cfg.LLM.OCRMMProj)
 		}
 	}
+	// Prefer MiniCPM-OCR's known projector name: other models' projectors
+	// (decision d1, ASR cohere) sort first alphabetically and must not be
+	// picked for OCR.
+	if p := filepath.Join(dir, "mmproj-model-f16-4x.gguf"); statFile(p) {
+		return p
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("cannot list llamacpp models dir: %v", err)
@@ -82,12 +89,36 @@ func requireOCRMMProj(t *testing.T) string {
 		if entry.IsDir() || !strings.HasSuffix(name, ".gguf") || !strings.Contains(name, "mmproj") {
 			continue
 		}
-		if strings.Contains(name, "d1") {
-			continue // projector of the decision model, not the OCR model
+		if strings.Contains(name, "d1") || strings.Contains(name, "cohere") {
+			continue // projector of the decision/ASR model, not the OCR model
 		}
 		return filepath.Join(dir, entry.Name())
 	}
 	t.Fatalf("vision projector for %q not found in %s: expected mmproj-model-f16-4x.gguf or 'edgebot config --ocr-mmproj <path>'", integrationOCRModel, dir)
+	return ""
+}
+
+func statFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// requireASRMMProj resolves the Cohere ASR audio projector: the mmproj.json
+// link wins, then the known cohere projector filename next to the model GGUF.
+func requireASRMMProj(t *testing.T) string {
+	t.Helper()
+	dir, err := config.ModelsDir("llamacpp")
+	if err != nil {
+		t.Fatalf("cannot resolve llamacpp models dir: %v", err)
+	}
+	if p, err := config.FindLlamacppMMProjForModel(integrationASRModel); err == nil && p != "" {
+		return p
+	}
+	p := filepath.Join(dir, "mmproj-cohere-transcribe-2.0-nano-Q8_0.gguf")
+	if statFile(p) {
+		return p
+	}
+	t.Fatalf("audio projector for %q not found in %s: expected mmproj-cohere-transcribe-2.0-nano-Q8_0.gguf linked in mmproj.json (pull both files together with 'edgebot models pull <repo> <model.gguf> <mmproj.gguf>')", integrationASRModel, dir)
 	return ""
 }
 
@@ -204,6 +235,64 @@ func TestRunOCRWithRealModel(t *testing.T) {
 		t.Fatalf("runOCR() printed no text")
 	} else {
 		t.Logf("OCR output: %q", text)
+	}
+}
+
+// writeTranscribeTestWAV synthesizes a short known sentence to a 16 kHz WAV
+// with ffmpeg's flite filter, so the ASR integration test asserts on real
+// speech without a committed audio fixture.
+func writeTranscribeTestWAV(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "transcribe-input.wav")
+	cmd := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "flite=text='Hello world. This is a test of automatic speech recognition.':voice=slt",
+		"-ar", "16000", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to synthesize test speech with ffmpeg flite: %v: %s\nInstall ffmpeg (with libflite) to run the ASR integration test", err, out)
+	}
+	return path
+}
+
+// TestRunTranscribeWithRealModel exercises the transcribe command end to end
+// with the local Cohere Transcribe GGUF: audio projector + encoder-decoder
+// model load, audio decode and text generation. Note the staged llamacpp
+// runtime must know the cohere_asr_v2 architecture (b13368+); older staged
+// libraries fail the model load.
+func TestRunTranscribeWithRealModel(t *testing.T) {
+	requireLlamacppModel(t, integrationASRModel)
+	mmproj := requireASRMMProj(t)
+	audioPath := writeTranscribeTestWAV(t)
+
+	tmpDir := t.TempDir()
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(origDir)
+
+	origModel, origMMProj, origPrompt, origOutput := transcribeModel, transcribeMMProj, transcribePrompt, transcribeOutput
+	defer func() {
+		transcribeModel, transcribeMMProj, transcribePrompt, transcribeOutput = origModel, origMMProj, origPrompt, origOutput
+	}()
+	transcribeModel = integrationASRModel
+	transcribeMMProj = mmproj
+	transcribePrompt = ""
+	transcribeOutput = ""
+
+	var runErr error
+	out := captureStdout(t, func() {
+		runErr = runTranscribe([]string{audioPath})
+	})
+	if runErr != nil {
+		t.Fatalf("runTranscribe() error = %v", runErr)
+	}
+	text := strings.TrimSpace(out)
+	t.Logf("transcript: %q", text)
+	if !strings.Contains(strings.ToLower(text), "hello world") {
+		t.Fatalf("runTranscribe() transcript = %q, want it to contain %q", text, "hello world")
 	}
 }
 

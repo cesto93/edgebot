@@ -46,6 +46,11 @@ func PrintConfig() {
 	if cfg.LLM.OCRMMProj != "" {
 		fmt.Printf("OCR MMProj: %s%s%s\n", ColorGreen, cfg.LLM.OCRMMProj, ColorReset)
 	}
+	asrModel := cfg.LLM.ASRModel
+	if asrModel == "" {
+		asrModel = "(not set)"
+	}
+	fmt.Printf("ASR Model: %s%s%s\n", ColorGreen, asrModel, ColorReset)
 	thinkEffort := cfg.LLM.ThinkEffort
 	if thinkEffort == "" {
 		thinkEffort = "(provider default)"

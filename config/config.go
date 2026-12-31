@@ -44,7 +44,10 @@ type LLMConfig struct {
 	// OCRMMProj is the optional vision projector (mmproj) for OCRModel.
 	// Empty = the projector linked to the model in mmproj.json (written
 	// by `edgebot models pull` / `models link`).
-	OCRMMProj   string   `mapstructure:"ocr_mmproj" yaml:"ocr_mmproj,omitempty"`
+	OCRMMProj string `mapstructure:"ocr_mmproj" yaml:"ocr_mmproj,omitempty"`
+	// ASRModel is the default ASR model (a local speech-to-text GGUF).
+	// Empty = unset; pull an ASR GGUF or set it via `edgebot config --asr-model`.
+	ASRModel    string   `mapstructure:"asr_model" yaml:"asr_model,omitempty"`
 	InputTypes  []string `mapstructure:"input_types" yaml:"input_types,omitempty"`
 	ThinkEffort string   `mapstructure:"think_effort" yaml:"think_effort,omitempty"`
 	// ContextSize is the llamacpp inference context window in tokens
@@ -308,6 +311,7 @@ func LoadConfig() (*Config, error) {
 //	LLM_DECISION_MODEL overrides llm.decision_model (the `edgebot decide` default)
 //	LLM_OCR_MODEL    overrides llm.ocr_model (the `edgebot ocr` default)
 //	LLM_OCR_MMPROJ   overrides llm.ocr_mmproj (vision projector for the OCR model)
+//	LLM_ASR_MODEL    overrides llm.asr_model (the ASR default)
 //	LLM_CONTEXT_SIZE overrides llm.context_size (llamacpp context window)
 //	LITERTLM_BACKEND overrides litertlm.backend
 func applyEnvOverrides(cfg *Config) {
@@ -322,6 +326,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("LLM_OCR_MMPROJ")); v != "" {
 		cfg.LLM.OCRMMProj = v
+	}
+	if v := strings.TrimSpace(os.Getenv("LLM_ASR_MODEL")); v != "" {
+		cfg.LLM.ASRModel = v
 	}
 	if v := strings.TrimSpace(os.Getenv("LLM_MODEL")); v != "" {
 		cfg.LLM.Model = v
@@ -560,11 +567,42 @@ func SaveOCRModel(modelName string) error {
 	return SaveConfig(cfg)
 }
 
+// IsASRModel reports whether modelName is a task-specific ASR model. Local
+// GGUFs are classified from their metadata; remote models fall back to an
+// ASR task word in the name.
+func IsASRModel(modelName string) bool {
+	if IsDecisionModel(modelName) || IsOCRModel(modelName) {
+		return false
+	}
+	info := LookupModelInfo(modelName)
+	return info != nil && info.ModelType() == ModelTypeASR
+}
+
+// IsASRName reports whether a model name or id contains an ASR task word
+// (asr/whisper/transcribe/transcription) as a token.
+func IsASRName(modelName string) bool {
+	return asrNameRe.MatchString(modelName)
+}
+
+// SaveASRModel records modelName as the default ASR model. The name must be
+// a locally available (or listed) ASR model.
+func SaveASRModel(modelName string) error {
+	if !IsASRModel(modelName) {
+		return fmt.Errorf("%q is not an ASR model (pull one with 'edgebot models pull <repo> <model.gguf> [mmproj.gguf]')", modelName)
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	cfg.LLM.ASRModel = modelName
+	return SaveConfig(cfg)
+}
+
 // SetDefaultModel records modelName as a default, routing by model type:
 // decision models become the `edgebot decide` default, OCR models the
-// `edgebot ocr` default, everything else the chat LLM default. It returns
-// ModelTypeDecision, ModelTypeOCR or ModelTypeLLM so callers can message
-// which default was set.
+// `edgebot ocr` default, ASR models the ASR default, everything else the
+// chat LLM default. It returns ModelTypeDecision, ModelTypeOCR,
+// ModelTypeASR or ModelTypeLLM so callers can message which default was set.
 func SetDefaultModel(modelName, provider string) (string, error) {
 	if IsDecisionModel(modelName) {
 		if err := SaveDecisionModel(modelName); err != nil {
@@ -577,6 +615,12 @@ func SetDefaultModel(modelName, provider string) (string, error) {
 			return "", err
 		}
 		return ModelTypeOCR, nil
+	}
+	if IsASRModel(modelName) {
+		if err := SaveASRModel(modelName); err != nil {
+			return "", err
+		}
+		return ModelTypeASR, nil
 	}
 	if err := SaveModelWithProvider(modelName, provider); err != nil {
 		return "", err
@@ -591,10 +635,11 @@ type ModelInfo struct {
 	ModifiedAt string
 	InputTypes []string
 	// Type is ModelTypeDecision for System One decision models, ModelTypeOCR
-	// for task-specific OCR models, and empty (meaning ModelTypeLLM) for
-	// everything else. Only llamacpp GGUFs are metadata-probed; use ModelType()
-	// for display. Type is the model's purpose, while InputTypes describes its
-	// modality: an OCR model still has text+image input types.
+	// for task-specific OCR models, ModelTypeASR for task-specific ASR
+	// models, and empty (meaning ModelTypeLLM) for everything else. Only
+	// llamacpp GGUFs are metadata-probed; use ModelType() for display. Type
+	// is the model's purpose, while InputTypes describes its modality: an
+	// OCR model still has text+image input types.
 	Type string
 }
 
@@ -603,17 +648,21 @@ const (
 	ModelTypeLLM      = "llm"
 	ModelTypeDecision = "decision"
 	ModelTypeOCR      = "ocr"
+	ModelTypeASR      = "asr"
 )
 
 // ModelType returns the display type of the model: "decision" for System One
-// decision models, "ocr" for task-specific OCR models, "llm" for everything
-// else.
+// decision models, "ocr" for task-specific OCR models, "asr" for
+// task-specific ASR models, "llm" for everything else.
 func (m ModelInfo) ModelType() string {
 	if m.Type == ModelTypeDecision {
 		return ModelTypeDecision
 	}
 	if m.Type == ModelTypeOCR {
 		return ModelTypeOCR
+	}
+	if m.Type == ModelTypeASR {
+		return ModelTypeASR
 	}
 	return ModelTypeLLM
 }
@@ -635,9 +684,11 @@ func GetLitertLMModels() []ModelInfo {
 	return scanModels(dir, "litertlm", ".litertlm", false)
 }
 
-// GetLlamacppModels lists the GGUF models on disk (excluding vision projector
-// files). A model gets the image input type only when the coupling registry
-// links it to a projector; the association is never inferred from filenames.
+// GetLlamacppModels lists the GGUF models on disk (excluding projector
+// files). A model gets an input type for its linked projector only when the
+// coupling registry links one: image for vision models, audio for ASR models
+// (their projector carries the audio encoder); the association is never
+// inferred from filenames.
 func GetLlamacppModels() []ModelInfo {
 	dir, err := ModelsDir("llamacpp")
 	if err != nil {
@@ -655,7 +706,11 @@ func GetLlamacppModels() []ModelInfo {
 		}
 		if proj := linkedMMProjName(links, m.Name); proj != "" {
 			if _, err := os.Stat(filepath.Join(dir, proj+".gguf")); err == nil {
-				m.InputTypes = []string{"text", "image"}
+				if m.ModelType() == ModelTypeASR {
+					m.InputTypes = []string{"audio"}
+				} else {
+					m.InputTypes = []string{"text", "image"}
+				}
 			}
 		}
 		models = append(models, m)
@@ -696,9 +751,10 @@ func FindLlamacppMMProjForModel(modelName string) (string, error) {
 }
 
 // scanModels lists the files with the given extension in dir as ModelInfos.
-// When probeDecision is set, GGUF files are scanned for System One decision
-// metadata and marked ModelTypeDecision.
-func scanModels(dir, provider, ext string, probeDecision bool) []ModelInfo {
+// When probeGGUF is set, GGUF files are scanned for task-model metadata
+// (decision, ASR, OCR) and marked accordingly; name-based fallbacks apply
+// either way.
+func scanModels(dir, provider, ext string, probeGGUF bool) []ModelInfo {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -727,11 +783,17 @@ func scanModels(dir, provider, ext string, probeDecision bool) []ModelInfo {
 			Provider: provider,
 			Size:     size,
 		}
-		if probeDecision && IsDecisionModelFile(filepath.Join(dir, name)) {
+		path := filepath.Join(dir, name)
+		switch {
+		case probeGGUF && IsDecisionModelFile(path):
 			m.Type = ModelTypeDecision
-		} else if probeDecision && IsOCRModelFile(filepath.Join(dir, name)) {
+		case probeGGUF && IsASRModelFile(path):
+			m.Type = ModelTypeASR
+		case probeGGUF && IsOCRModelFile(path):
 			m.Type = ModelTypeOCR
-		} else if IsOCRName(modelName) {
+		case IsASRName(modelName):
+			m.Type = ModelTypeASR
+		case IsOCRName(modelName):
 			m.Type = ModelTypeOCR
 		}
 		models = append(models, m)
@@ -909,7 +971,7 @@ func GetAllAvailableModels() []ModelInfo {
 	models = append(models, getOpenRouterModelsFunc()...)
 	models = append(models, GetLitertLMModels()...)
 	models = append(models, GetLlamacppModels()...)
-	markOCRModelTypes(models)
+	markTaskModelTypes(models)
 	return models
 }
 
@@ -924,15 +986,20 @@ func GetLocalModels() []ModelInfo {
 	}
 	models = append(models, GetLitertLMModels()...)
 	models = append(models, GetLlamacppModels()...)
-	markOCRModelTypes(models)
+	markTaskModelTypes(models)
 	return models
 }
 
-// markOCRModelTypes flags models with "OCR" in the name as OCR models,
+// markTaskModelTypes flags models with an ASR/OCR task word in the name,
 // skipping any whose type was already determined from GGUF metadata.
-func markOCRModelTypes(models []ModelInfo) {
+func markTaskModelTypes(models []ModelInfo) {
 	for i := range models {
-		if models[i].Type == "" && IsOCRName(models[i].Name) {
+		if models[i].Type != "" {
+			continue
+		}
+		if IsASRName(models[i].Name) {
+			models[i].Type = ModelTypeASR
+		} else if IsOCRName(models[i].Name) {
 			models[i].Type = ModelTypeOCR
 		}
 	}

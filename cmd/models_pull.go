@@ -251,10 +251,11 @@ func validateFilename(filename string) error {
 }
 
 // updateConfig records the downloaded file(s) in the config: the first is the
-// model, an optional second is its vision projector (mmproj), which is
-// auto-detected by scanning the models dir. A GGUF carrying System One
-// decision metadata becomes the decision default used by `edgebot decide`; an
-// OCR GGUF becomes the `edgebot ocr` default and remembers its projector.
+// model, an optional second is its projector (mmproj), which is linked via
+// mmproj.json. A GGUF carrying System One decision metadata becomes the
+// decision default used by `edgebot decide`; an ASR GGUF becomes the ASR
+// default; an OCR GGUF becomes the `edgebot ocr` default and remembers its
+// projector.
 func updateConfig(filenames []string, downloaded []bool) error {
 	if len(filenames) == 0 {
 		return nil
@@ -273,6 +274,13 @@ func updateConfig(filenames []string, downloaded []bool) error {
 					return err
 				}
 				fmt.Printf("Decision model set to %s (used by `edgebot decide`)\n", modelName)
+				return nil
+			}
+			if config.IsASRModelFile(path) {
+				if err := config.SaveASRModel(modelName); err != nil {
+					return err
+				}
+				fmt.Printf("ASR model set to %s\n", modelName)
 				return nil
 			}
 			if config.IsOCRModelFile(path) {

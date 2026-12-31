@@ -13,7 +13,10 @@ import (
 	"edgebot/stats"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
+	yzmessage "github.com/hybridgroup/yzma/pkg/message"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
+	yztemplate "github.com/hybridgroup/yzma/pkg/template"
+	"github.com/hybridgroup/yzma/pkg/utils"
 )
 
 type LlamacppCaller struct {
@@ -52,6 +55,7 @@ type LlamacppCaller struct {
 	modelDir         string
 	mtmdCtx          mtmd.Context
 	hasVision        bool
+	hasAudio         bool
 }
 
 const llamacppDefaultCtxSize = config.DefaultContextSize
@@ -114,17 +118,23 @@ func (l *LlamacppCaller) CallStructured(ctx context.Context, systemPrompt string
 }
 
 // chat routes text-only prompts through buildPrompt + generate and multimodal
-// prompts (image attachments) through the mtmd vision path.
+// prompts (image/audio attachments) through the mtmd media path.
 func (l *LlamacppCaller) chat(ctx context.Context, systemPrompt string, messages []Message, smplr llama.Sampler) ([]Message, error) {
-	if imagesPresent(messages) {
-		if l.mtmdCtx == 0 || !l.hasVision {
+	if hasContentPart(messages, "image_url") || hasContentPart(messages, "input_audio") {
+		if l.mtmdCtx == 0 {
+			return nil, fmt.Errorf("llamacpp: media input requires a projector. Place a *mmproj*.gguf matching your model in %s", l.modelDir)
+		}
+		if hasContentPart(messages, "image_url") && !l.hasVision {
 			return nil, fmt.Errorf("llamacpp: image input requires a vision projector. Place a *mmproj*.gguf matching your model in %s", l.modelDir)
 		}
-		inp, err := l.buildVisionPrompt(systemPrompt, messages)
+		if hasContentPart(messages, "input_audio") && !l.hasAudio {
+			return nil, fmt.Errorf("llamacpp: audio input requires an audio projector (mmproj) linked to this model in %s", l.modelDir)
+		}
+		inp, err := l.buildMediaPrompt(systemPrompt, messages)
 		if err != nil {
 			return nil, err
 		}
-		return l.generateVision(ctx, inp, smplr)
+		return l.generateMedia(ctx, inp, smplr)
 	}
 	prompt, err := l.buildPrompt(systemPrompt, messages)
 	if err != nil {
@@ -170,41 +180,43 @@ func (l *LlamacppCaller) buildPrompt(systemPrompt string, messages []Message) (s
 	return prompt, nil
 }
 
-// visionInput holds the chat-template rendered prompt plus the decoded image
-// payloads in the order their markers appear in the prompt.
-type visionInput struct {
+// mediaInput holds the chat-template rendered prompt plus the decoded media
+// payloads (images and audio) in the order their markers appear in the prompt.
+type mediaInput struct {
 	prompt string
-	images [][]byte
+	media  [][]byte
 }
 
-// buildVisionPrompt renders a multimodal conversation for the chat template,
-// inserting the mtmd media marker at each image's position and collecting the
-// decoded image bytes.
-func (l *LlamacppCaller) buildVisionPrompt(systemPrompt string, messages []Message) (*visionInput, error) {
+// buildMediaPrompt renders a multimodal conversation for the chat template,
+// inserting the mtmd media marker at each media part's position and collecting
+// the decoded media bytes.
+func (l *LlamacppCaller) buildMediaPrompt(systemPrompt string, messages []Message) (*mediaInput, error) {
 	marker := mtmd.DefaultMarker()
-	var images [][]byte
+	var media [][]byte
 	chatMsgs := buildChatMessages(systemPrompt, messages, func(content any) (string, [][]byte) {
-		text, imgs := formatVisionContent(content, marker)
-		images = append(images, imgs...)
-		return text, imgs
+		text, items := formatMediaContent(content, marker)
+		media = append(media, items...)
+		return text, items
 	})
 
 	prompt := l.applyChatTemplate(chatMsgs, true)
 	if prompt == "" {
 		return nil, fmt.Errorf("chat template returned empty prompt")
 	}
-	return &visionInput{prompt: prompt, images: images}, nil
+	return &mediaInput{prompt: prompt, media: media}, nil
 }
 
-// formatVisionContent renders a message's content as template text, emitting
-// the media marker once per image and returning the decoded image bytes.
-func formatVisionContent(content any, marker string) (string, [][]byte) {
+// formatMediaContent renders a message's content as template text, emitting
+// the media marker once per image/audio part and returning the decoded media
+// bytes. Audio bytes are handed to mtmd as-is: the native helper decodes
+// wav/mp3/flac and resamples to the model's audio sample rate.
+func formatMediaContent(content any, marker string) (string, [][]byte) {
 	switch v := content.(type) {
 	case string:
 		return v, nil
 	case []ContentPart:
 		var sb strings.Builder
-		var images [][]byte
+		var media [][]byte
 		for _, p := range v {
 			switch p.Type {
 			case "text":
@@ -219,12 +231,21 @@ func formatVisionContent(content any, marker string) (string, [][]byte) {
 					continue
 				}
 				sb.WriteString(marker)
-				images = append(images, data)
+				media = append(media, data)
 			case "input_audio":
-				slog.Warn("llamacpp: audio input is not supported")
+				if p.InputAudio == nil {
+					continue
+				}
+				data, err := decodeAudioData(p.InputAudio.Data)
+				if err != nil {
+					slog.Warn("llamacpp: skipping invalid audio data", "err", err)
+					continue
+				}
+				sb.WriteString(marker)
+				media = append(media, data)
 			}
 		}
-		return sb.String(), images
+		return sb.String(), media
 	case nil:
 		return "", nil
 	default:
@@ -232,14 +253,22 @@ func formatVisionContent(content any, marker string) (string, [][]byte) {
 	}
 }
 
-// imagesPresent reports whether any message carries an image_url content part.
-func imagesPresent(messages []Message) bool {
+// hasContentPart reports whether any message carries a content part of the
+// given type with its payload set.
+func hasContentPart(messages []Message, partType string) bool {
 	for _, msg := range messages {
 		if parts, ok := msg.Content.([]ContentPart); ok {
 			for _, p := range parts {
-				if p.Type == "image_url" && p.ImageURL != nil {
-					return true
+				if p.Type != partType {
+					continue
 				}
+				if partType == "image_url" && p.ImageURL == nil {
+					continue
+				}
+				if partType == "input_audio" && p.InputAudio == nil {
+					continue
+				}
+				return true
 			}
 		}
 	}
@@ -322,11 +351,11 @@ func (l *LlamacppCaller) decodePrompt(ctx context.Context, tokens []llama.Token)
 	return nil
 }
 
-// generateVision evaluates a multimodal prompt (text + images) through the
-// mtmd context, then samples the completion starting from the resulting
+// generateMedia evaluates a multimodal prompt (text + images/audio) through
+// the mtmd context, then samples the completion starting from the resulting
 // context position.
-func (l *LlamacppCaller) generateVision(ctx context.Context, inp *visionInput, smplr llama.Sampler) ([]Message, error) {
-	if len(inp.images) == 0 {
+func (l *LlamacppCaller) generateMedia(ctx context.Context, inp *mediaInput, smplr llama.Sampler) ([]Message, error) {
+	if len(inp.media) == 0 {
 		return l.generate(ctx, inp.prompt, smplr)
 	}
 	if l.mtmdCtx == 0 {
@@ -337,14 +366,14 @@ func (l *LlamacppCaller) generateVision(ctx context.Context, inp *visionInput, s
 	chunks := mtmd.InputChunksInit()
 	defer mtmd.InputChunksFree(chunks)
 
-	bitmaps := make([]mtmd.Bitmap, 0, len(inp.images))
-	for _, data := range inp.images {
+	bitmaps := make([]mtmd.Bitmap, 0, len(inp.media))
+	for _, data := range inp.media {
 		if len(data) == 0 {
 			continue
 		}
 		b := mtmd.BitmapInitFromBuf(l.mtmdCtx, &data[0], uint64(len(data)), false, mtmd.InitOptDefault())
 		if b.Bitmap == 0 {
-			return nil, fmt.Errorf("llamacpp: failed to decode image")
+			return nil, fmt.Errorf("llamacpp: failed to decode media input (unsupported image/audio format)")
 		}
 		bitmaps = append(bitmaps, b.Bitmap)
 	}
@@ -368,6 +397,15 @@ func (l *LlamacppCaller) generateVision(ctx context.Context, inp *visionInput, s
 		return nil, fmt.Errorf("llamacpp: mtmd tokenize failed: %d", res)
 	}
 
+	// Encoder-decoder models (cohere_asr_v2 audio) cross-attend to encoder
+	// output registered by an explicit encode pass, which HelperEvalChunks
+	// does not do up front: decoding a text chunk first aborts in the graph
+	// builder ("llama_encode must be called first"). Mirror llama-mtmd-cli:
+	// batch-encode all media first, then decode chunk by chunk.
+	if llama.ModelHasEncoder(l.llm) && llama.ModelHasDecoder(l.llm) {
+		return l.generateEncDecMedia(ctx, chunks, smplr)
+	}
+
 	var nPast llama.Pos
 	if res := mtmd.HelperEvalChunks(l.mtmdCtx, l.lctx, chunks, 0, 0, int32(l.ctxSize()), true, &nPast); res != 0 {
 		return nil, fmt.Errorf("llamacpp: mtmd eval chunks failed: %d", res)
@@ -375,6 +413,124 @@ func (l *LlamacppCaller) generateVision(ctx context.Context, inp *visionInput, s
 
 	// nPast is the position after all prompt chunks, including image tokens.
 	return l.sample(ctx, smplr, int(nPast))
+}
+
+// generateEncDecMedia evaluates tokenized chunks for an encoder-decoder
+// model. Media chunks are batch-encoded and registered with the encoder
+// (ProcessTypeEncode) before any text chunk is decoded: the decoder graph
+// cross-attends to that encoder output and aborts when it is missing.
+// Media consumes no decoder positions; sampling starts from the last text
+// chunk's logits.
+func (l *LlamacppCaller) generateEncDecMedia(ctx context.Context, chunks mtmd.InputChunks, smplr llama.Sampler) ([]Message, error) {
+	nChunks := mtmd.InputChunksSize(chunks)
+
+	mbatch, err := mtmd.BatchInit(l.mtmdCtx)
+	if err != nil {
+		return nil, fmt.Errorf("llamacpp: mtmd batch init: %w", err)
+	}
+	defer mtmd.BatchFree(mbatch)
+
+	// Collect media chunks and remember each one's decoder position offset
+	// (the positions of preceding text chunks), matching the positions
+	// llama-mtmd-cli assigns when it processes chunks in order.
+	lastText := -1
+	mediaPos := make(map[uint64]llama.Pos)
+	var textPos llama.Pos
+	for i := uint64(0); i < nChunks; i++ {
+		chunk := mtmd.InputChunksGet(chunks, i)
+		if mtmd.InputChunkGetType(chunk) == mtmd.InputChunkTypeText {
+			lastText = int(i)
+			textPos += mtmd.InputChunkGetNPos(chunk)
+			continue
+		}
+		mediaPos[i] = textPos
+		if res := mtmd.BatchAddChunk(mbatch, chunk); res != mtmd.BatchAddSuccess {
+			return nil, fmt.Errorf("llamacpp: mtmd batch add chunk %d failed: %d", i, res)
+		}
+	}
+	if lastText < 0 {
+		return nil, fmt.Errorf("llamacpp: prompt has no text tokens to generate from")
+	}
+	if err := mtmd.BatchEncode(mbatch); err != nil {
+		return nil, fmt.Errorf("llamacpp: mtmd batch encode: %w", err)
+	}
+
+	// Pass 1: register every media chunk with the encoder.
+	nEmbdInp := llama.ModelNEmbdInp(l.llm)
+	for i := uint64(0); i < nChunks; i++ {
+		pos, isMedia := mediaPos[i]
+		if !isMedia {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		if err := l.encodeMediaChunk(mbatch, mtmd.InputChunksGet(chunks, i), pos, nEmbdInp); err != nil {
+			return nil, fmt.Errorf("llamacpp: mtmd encode media chunk %d: %w", i, err)
+		}
+	}
+
+	// Pass 2: decode the text chunks in order.
+	var nPast llama.Pos
+	for i := uint64(0); i < nChunks; i++ {
+		if mtmd.InputChunkGetType(mtmd.InputChunksGet(chunks, i)) != mtmd.InputChunkTypeText {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		chunk := mtmd.InputChunksGet(chunks, i)
+		newPast := nPast
+		res := mtmd.HelperEvalChunkSingle(l.mtmdCtx, l.lctx, chunk, nPast, 0, int32(l.ctxSize()), int(i) == lastText, &newPast)
+		if res != 0 {
+			return nil, fmt.Errorf("llamacpp: mtmd eval text chunk %d failed: %d", i, res)
+		}
+		nPast = newPast
+	}
+
+	return l.sample(ctx, smplr, int(nPast))
+}
+
+// encodeMediaChunk registers one batch-encoded media chunk with the encoder
+// via an encode process call, at decoder position offset pos.
+func (l *LlamacppCaller) encodeMediaChunk(mbatch mtmd.Batch, chunk mtmd.InputChunk, pos llama.Pos, nEmbdInp int32) error {
+	nTokens := int32(mtmd.InputChunkGetNTokens(chunk))
+	embd, err := mtmd.BatchGetOutputEmbd(mbatch, chunk, nEmbdInp*nTokens)
+	if err != nil {
+		return fmt.Errorf("batch output: %w", err)
+	}
+	be, err := llama.BatchExtInit(l.lctx)
+	if err != nil {
+		return fmt.Errorf("batch ext init: %w", err)
+	}
+	// BatchExtAddEmbd adds a single embedding row per call (the multi-row
+	// tensor variant llama_batch_ext_add_embd_tensor used by the mtmd helper
+	// has no yzma wrapper), so add the chunk's rows one by one.
+	for r := int32(0); r < nTokens; r++ {
+		row := embd[int(r)*int(nEmbdInp) : int(r+1)*int(nEmbdInp)]
+		idx, err := llama.BatchExtAddEmbd(be, 0, row, int(nEmbdInp))
+		if err != nil {
+			_ = llama.BatchExtFree(be)
+			return fmt.Errorf("batch ext add embd row %d (tokens=%d embd=%d floats=%d): %w", r, nTokens, nEmbdInp, len(embd), err)
+		}
+		if err := llama.BatchExtSetPos(be, idx, pos+llama.Pos(r)); err != nil {
+			_ = llama.BatchExtFree(be)
+			return fmt.Errorf("batch ext set pos %d: %w", r, err)
+		}
+	}
+	res, err := llama.Process(l.lctx, llama.ProcessTypeEncode, be)
+	_ = llama.BatchExtFree(be)
+	if err != nil {
+		return fmt.Errorf("encode process: %w", err)
+	}
+	if res != 0 {
+		return fmt.Errorf("encode process failed: %d", res)
+	}
+	return nil
 }
 
 // sample runs the token generation loop from the current context state (the
@@ -480,10 +636,34 @@ func (l *LlamacppCaller) applyChatTemplate(chatMsgs []llama.ChatMessage, addAssi
 	if l.template == llamacppFallbackTemplate {
 		return ""
 	}
+	// libllama's template engine rejects some Jinja templates outright
+	// (e.g. Cohere Transcribe's namespace/set template); render those with
+	// yzma's pure-Go Jinja engine before degrading to the builtin template.
+	if prompt := renderJinjaTemplate(l.template, chatMsgs, addAssistant); prompt != "" {
+		return prompt
+	}
 	slog.Warn("llamacpp: model chat template failed to render, "+
 		"falling back to builtin template",
 		"model", l.Model, "fallback", llamacppFallbackTemplate)
 	return renderChatTemplate(llamacppFallbackTemplate, chatMsgs, addAssistant)
+}
+
+// renderJinjaTemplate renders a Jinja chat template with yzma's Go Jinja
+// engine. Returns "" on any failure so callers keep their existing fallback.
+func renderJinjaTemplate(tmpl string, chatMsgs []llama.ChatMessage, addAssistant bool) string {
+	msgs := make([]yzmessage.Message, len(chatMsgs))
+	for i, m := range chatMsgs {
+		msgs[i] = yzmessage.Chat{
+			Role:    utils.BytePtrToString(m.Role),
+			Content: utils.BytePtrToString(m.Content),
+		}
+	}
+	prompt, err := yztemplate.Apply(tmpl, msgs, addAssistant)
+	if err != nil {
+		slog.Debug("llamacpp: jinja template render failed", "err", err)
+		return ""
+	}
+	return prompt
 }
 
 func renderChatTemplate(template string, chatMsgs []llama.ChatMessage, addAssistant bool) string {
@@ -552,9 +732,17 @@ func (l *LlamacppCaller) initialize() error {
 			"requested", requested, "model_context_length", l.effectiveCtxSize)
 	}
 
+	// The mtmd context must be up before the llama context: encoder-decoder
+	// audio models (cohere_asr_v2) cross-attend to llama_encode output, which
+	// requires an embeddings-enabled context.
+	l.setupVision(llm)
+
 	ctxParams := llama.ContextDefaultParams()
 	ctxParams.NCtx = uint32(l.ctxSize())
 	ctxParams.NBatch = uint32(l.ctxSize())
+	if l.mtmdCtx != 0 {
+		ctxParams.Embeddings = 1
+	}
 
 	slog.Debug("llamacpp: creating context")
 	lctx, err := llama.InitFromModel(llm, ctxParams)
@@ -575,12 +763,11 @@ func (l *LlamacppCaller) initialize() error {
 		l.template = "chatml"
 	}
 
-	l.setupVision(llm)
-
 	slog.Debug("llamacpp: initialized successfully",
 		"model", filepath.Base(modelPath),
 		"template", l.template,
 		"vision", l.hasVision,
+		"audio", l.hasAudio,
 		"ctx_size", l.ctxSize())
 
 	return nil
@@ -637,5 +824,6 @@ func (l *LlamacppCaller) setupVision(llm llama.Model) {
 	}
 	l.mtmdCtx = mctx
 	l.hasVision = mtmd.SupportVision(mctx)
-	slog.Debug("llamacpp: multimodal context initialized", "mmproj", mmproj, "vision", l.hasVision)
+	l.hasAudio = mtmd.SupportAudio(mctx)
+	slog.Debug("llamacpp: multimodal context initialized", "mmproj", mmproj, "vision", l.hasVision, "audio", l.hasAudio)
 }

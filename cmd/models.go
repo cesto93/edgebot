@@ -55,6 +55,10 @@ func runModels(cmd *cobra.Command) error {
 			fmt.Printf("OCR model set to %s (used by `edgebot ocr`)\n", modelsSet)
 			return nil
 		}
+		if kind == config.ModelTypeASR {
+			fmt.Printf("ASR model set to %s\n", modelsSet)
+			return nil
+		}
 		fmt.Printf("Model set to %s (provider: %s)\n", modelsSet, info.Provider)
 		return nil
 	}
@@ -91,6 +95,9 @@ func runModels(cmd *cobra.Command) error {
 		if cfg.LLM.OCRModel != "" && m.Name == cfg.LLM.OCRModel {
 			marker += "O"
 		}
+		if cfg.LLM.ASRModel != "" && m.Name == cfg.LLM.ASRModel {
+			marker += "A"
+		}
 		size := m.Size
 		if size == "" {
 			size = "-"
@@ -104,7 +111,7 @@ func runModels(cmd *cobra.Command) error {
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("flush: %w", err)
 	}
-	fmt.Println("* current chat model, D decision model used by `edgebot decide`, O OCR model used by `edgebot ocr`")
+	fmt.Println("* current chat model, D decision model used by `edgebot decide`, O OCR model used by `edgebot ocr`, A ASR model used by `edgebot transcribe`")
 
 	return nil
 }

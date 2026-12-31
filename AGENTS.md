@@ -29,12 +29,12 @@ Verify before finishing: `gofmt`, `go vet`, build, tests, `make lint`, `make dup
 ## Config
 
 - Single source of defaults: `defaultConfig()` in `config/config.go` (viper defaults, no-file fallback, generated `config.yaml` all derive from it) — change defaults there only. Defaults: provider `ollama`, model `granite4:3b-h`, `confirm=true`, allowed `ls,pwd,git`, `command_timeout=2m`, `agent=build`, `agent_files`/`skills=true`, litertlm backend `cpu`, `think_effort=""`, `context_size=16384` (llamacpp only; clamped to the model's trained context length at init).
-- Layering: `~/.config/edgebot/.env` → `./.env` (local wins, via gotenv) → `config.yaml` in `./` or `~/.config/edgebot/`. Explicit env overrides file (`applyEnvOverrides`): `LLM_PROVIDER`, `LLM_MODEL` (provider auto-detected via `LookupModelInfo` when provider unset), `LLM_DECISION_MODEL`, `LLM_OCR_MODEL`, `LLM_OCR_MMPROJ`, `LLM_CONTEXT_SIZE`, `LITERTLM_BACKEND`; `LLM_TIMEOUT` = HTTP caller timeout (default 60s). Full list in `.env.example`.
+- Layering: `~/.config/edgebot/.env` → `./.env` (local wins, via gotenv) → `config.yaml` in `./` or `~/.config/edgebot/`. Explicit env overrides file (`applyEnvOverrides`): `LLM_PROVIDER`, `LLM_MODEL` (provider auto-detected via `LookupModelInfo` when provider unset), `LLM_DECISION_MODEL`, `LLM_OCR_MODEL`, `LLM_OCR_MMPROJ`, `LLM_ASR_MODEL`, `LLM_CONTEXT_SIZE`, `LITERTLM_BACKEND`; `LLM_TIMEOUT` = HTTP caller timeout (default 60s). Full list in `.env.example`.
 - `LoadConfig()` error ≠ partial defaults in all paths — check the error. Named `LLMConfig`/`ShellConfig`/`LitertLMConfig`; `ShellConfig.MarshalYAML` writes `command_timeout` as duration string.
 - All config/file writes go through `internal/atomicfile` (temp+fsync+rename, preserves mode) — reuse it, never write in place.
 - Shared dirs: `config.EdgebotDir()/LibDir()/ModelsDir(provider)` for `~/.edgebot`; `config.ConfigDir()` for `os.UserConfigDir()/edgebot` (KV/usage DBs) — don't re-join paths by hand.
 - Every subcommand must call `initLogger(cfg)` (`cmd/cmd.go`) after `LoadConfig()` so root `--debug` works. Logging is `log/slog` to stderr.
-- Model defaults are routed by type: `config.SetDefaultModel` sends decision GGUFs → `llm.decision_model`, OCR models → `llm.ocr_model`, else chat model. `edgebot config --model` auto-detects provider the same way. Reuse these helpers.
+- Model defaults are routed by type: `config.SetDefaultModel` sends decision GGUFs → `llm.decision_model`, OCR models → `llm.ocr_model`, ASR models → `llm.asr_model`, else chat model. `edgebot config --model` auto-detects provider the same way. Reuse these helpers.
 
 ## Safety-critical invariants (don't re-implement)
 
@@ -50,8 +50,8 @@ Verify before finishing: `gofmt`, `go vet`, build, tests, `make lint`, `make dup
 ### llamacpp / yzma
 - `edgebot runtime install llamacpp` delegates to the yzma CLI (`yzma install`), building it into a temp `GOBIN` if absent. Deliberately do NOT import yzma `pkg/download` — it pulls go-getter cloud SDKs and triples binary size.
 - Structured output: GBNF grammar (`llm/gbnf.go`) via `llama.SamplerInitGrammar` — grammar sampler MUST be added to the chain BEFORE greedy, else greedy can emit invalid tokens (e.g. `<think>`) and abort via uncaught C++ exception. Free it with `SamplerFree`.
-- `applyChatTemplate` falls back to builtin `chatml` + `slog.Warn` when the model's template fails (newer Jinja than bundled llama.cpp); text and vision paths share `buildChatMessages`. Prefill is chunked (`decodePrompt`, explicit positions); prompts > `n_ctx` must fail cleanly, not trip `GGML_ASSERT`.
-- Vision projector coupling is EXPLICIT in `~/.edgebot/models/llamacpp/mmproj.json` (`config/mmproj.go`, written by `models pull`/`models link`): runtime NEVER infers a projector from filenames; unlinked model = text-only (debug log). Resolution: `--mmproj` > `llm.ocr_mmproj` > `mmproj.json` link. mmproj files excluded from `GetLlamacppModels()`. No audio input.
+- `applyChatTemplate` falls back to yzma's Go Jinja engine (`renderJinjaTemplate`, for templates libllama rejects like cohere's namespace/set) and only then to builtin `chatml` + `slog.Warn`; text and vision/media paths share `buildChatMessages`. Prefill is chunked (`decodePrompt`, explicit positions); prompts > `n_ctx` must fail cleanly, not trip `GGML_ASSERT`.
+- Vision/audio projector coupling is EXPLICIT in `~/.edgebot/models/llamacpp/mmproj.json` (`config/mmproj.go`, written by `models pull`/`models link`): runtime NEVER infers a projector from filenames; unlinked model = text-only (debug log). Resolution: `--mmproj` > `llm.ocr_mmproj` > `mmproj.json` link. mmproj files excluded from `GetLlamacppModels()`. Audio input goes through the same mtmd media path as images (native helper decodes wav/mp3/flac and resamples); encoder-decoder audio models (cohere_asr_v2) use the encode-first flow in `generateEncDecMedia` (batch-encode media, `ProcessTypeEncode` before any text decode, else GGML_ASSERT abort) and need an embeddings-enabled context plus a recent llama.cpp runtime (staged b12774 doesn't know the arch: `runtime install llamacpp --version b13368 --force`).
 - Model config = GGUF filename without extension (`.gguf` appended as fallback; same for decision-model resolution in `llm/decide.go`).
 
 ### litertlm / litertlm-go
@@ -64,7 +64,7 @@ Verify before finishing: `gofmt`, `go vet`, build, tests, `make lint`, `make dup
 
 ## Models / GGUF
 
-- `config/gguf.go` scanning MUST use `newGGUFReader` + buffered `skip` (per-element seeks made `edgebot models` take ~2s vs ~25ms). Type detection: `decision` (System One `.decision.type` metadata), `ocr` (name/metadata contains "OCR" — still `text,image` input types; type ≠ modality), else `llm`.
+- `config/gguf.go` scanning MUST use `newGGUFReader` + buffered `skip` (per-element seeks made `edgebot models` take ~2s vs ~25ms). Type detection: `decision` (System One `.decision.type` metadata), `asr` (`general.architecture` is an ASR arch like `cohere_asr_v2`/`whisper`, or `general.tags` has an ASR tag like `automatic-speech-recognition` — bare `audio` tag excluded; name fallback `asr`/`whisper`/`transcribe` token; linked projector grants `audio` input, not `image`), `ocr` (name/metadata contains "OCR" — still `text,image` input types; type ≠ modality), else `llm`.
 - `pull` (HuggingFace): `.litertlm`→litertlm dir, else GGUF→llamacpp dir; a pulled decision/OCR GGUF records the corresponding default; a second file is linked as projector in `mmproj.json`. Validate repo (`owner/name`, strict regex) + filename (no traversal); `O_EXCL` create; clean up partials with explicit `Close` before `Remove`.
 
 ## TUI (`cmd/shell*.go`)
@@ -76,7 +76,7 @@ Verify before finishing: `gofmt`, `go vet`, build, tests, `make lint`, `make dup
 ## Commands worth knowing (flags in `--help`/README)
 
 - `commit`: optional decision-model pre-filter — per staged file (`git diff --cached --name-only -z`), noul question via `commitOpenDecider` (swappable `llm.OpenDecisionModel`); any unreadable diff / all-excluded / none-configured → fall back to full diff. `--no-filter`/`--decision-model` flags; diff truncated to `commitMaxDiffChars`; think/Gemma leakage stripped.
-- `decide`: local-only System One GGUFs via `llm.OpenDecisionModel` (yzma `exp/decide`), usage recorded under `llamacpp`. `ocr`: local-only, MiniCPM prompts, PDFs rasterized via `pdftoppm` (poppler-utils) page-by-page; llamacpp `CtxSize=8192`/`MaxTokens=4096`.
+- `decide`: local-only System One GGUFs via `llm.OpenDecisionModel` (yzma `exp/decide`), usage recorded under `llamacpp`. `ocr`: local-only, MiniCPM prompts, PDFs rasterized via `pdftoppm` (poppler-utils) page-by-page; llamacpp `CtxSize=8192`/`MaxTokens=4096`. `transcribe`: local ASR GGUFs (wav/mp3/flac only — native mtmd decode), fresh caller per file (llamacpp KV/encoder state can't be reused across files), `--prompt` default "Transcribe the audio."; templates libllama can't render (cohere namespace/set) fall back to yzma's Go Jinja engine in `renderJinjaTemplate` before chatml.
 - Structured commands: frontmatter `schema: <path>` (relative to command file) → `CallStructured` with `json_schema`, bypassing service. This replaced the removed `extract` command — don't resurrect it. File args are read in `cmd/input.go` (images→multimodal, txt/md/pdf→text).
 - `bot`: Telegram long-poll, per-chat history (cap 50, striped mutex serializes a chat), `bot` agent only, message text logged at debug level only. `splitTelegramMessage` is rune-aware (4096).
 

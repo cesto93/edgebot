@@ -202,7 +202,7 @@ func ocrImage(ctx context.Context, caller llm.Caller, prompt, path string) (stri
 	if err != nil {
 		return "", fmt.Errorf("OCR failed for %s: %w", path, err)
 	}
-	return ocrResponseText(result)
+	return assistantText(result, "OCR")
 }
 
 // ocrPDF rasterizes the selected pages of a PDF with pdftoppm and OCRs them in
@@ -301,8 +301,9 @@ func pdfPageNumber(path string) int {
 	return n
 }
 
-// ocrResponseText extracts the assistant text from a caller result.
-func ocrResponseText(messages []llm.Message) (string, error) {
+// assistantText extracts the assistant text from a caller result, naming the
+// task in the empty-response error. Shared by ocr and transcribe.
+func assistantText(messages []llm.Message, task string) (string, error) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		msg := messages[i]
 		if msg.Role != "assistant" {
@@ -324,5 +325,5 @@ func ocrResponseText(messages []llm.Message) (string, error) {
 			return stripThinkBlock(b.String()), nil
 		}
 	}
-	return "", fmt.Errorf("empty response from OCR model")
+	return "", fmt.Errorf("empty response from %s model", task)
 }

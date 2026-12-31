@@ -50,19 +50,22 @@ func TestMessageSerialization(t *testing.T) {
 	}
 }
 
-func TestImagesPresent(t *testing.T) {
+func TestHasContentPart(t *testing.T) {
 	tests := []struct {
 		name     string
+		partType string
 		messages []Message
 		want     bool
 	}{
 		{
 			name:     "text only",
+			partType: "image_url",
 			messages: []Message{{Role: "user", Content: "hello"}},
 			want:     false,
 		},
 		{
-			name: "image part with URL",
+			name:     "image part with URL",
+			partType: "image_url",
 			messages: []Message{
 				{Role: "user", Content: []ContentPart{
 					{Type: "text", Text: "what is this?"},
@@ -72,14 +75,32 @@ func TestImagesPresent(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "image part without URL",
+			name:     "image part without URL",
+			partType: "image_url",
 			messages: []Message{
 				{Role: "user", Content: []ContentPart{{Type: "image_url"}}},
 			},
 			want: false,
 		},
 		{
-			name: "audio only",
+			name:     "audio part with data",
+			partType: "input_audio",
+			messages: []Message{
+				{Role: "user", Content: []ContentPart{{Type: "input_audio", InputAudio: &InputAudio{Data: "aGk=", Format: "wav"}}}},
+			},
+			want: true,
+		},
+		{
+			name:     "audio part without data",
+			partType: "input_audio",
+			messages: []Message{
+				{Role: "user", Content: []ContentPart{{Type: "input_audio"}}},
+			},
+			want: false,
+		},
+		{
+			name:     "audio part is not an image",
+			partType: "image_url",
 			messages: []Message{
 				{Role: "user", Content: []ContentPart{{Type: "input_audio", InputAudio: &InputAudio{Data: "aGk=", Format: "wav"}}}},
 			},
@@ -89,27 +110,26 @@ func TestImagesPresent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := imagesPresent(tt.messages); got != tt.want {
-				t.Errorf("imagesPresent() = %v, want %v", got, tt.want)
+			if got := hasContentPart(tt.messages, tt.partType); got != tt.want {
+				t.Errorf("hasContentPart(%q) = %v, want %v", tt.partType, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestFormatVisionContent(t *testing.T) {
+func TestFormatMediaContent(t *testing.T) {
 	const marker = "<__media__>"
 
 	tests := []struct {
-		name     string
-		content  any
-		wantText string
-		wantImgs int
+		name      string
+		content   any
+		wantText  string
+		wantMedia int
 	}{
 		{
 			name:     "plain string",
 			content:  "hello",
 			wantText: "hello",
-			wantImgs: 0,
 		},
 		{
 			name: "text and image",
@@ -117,8 +137,8 @@ func TestFormatVisionContent(t *testing.T) {
 				{Type: "text", Text: "describe: "},
 				{Type: "image_url", ImageURL: &ContentImage{URL: "data:image/png;base64,aGVsbG8="}},
 			},
-			wantText: "describe: " + marker,
-			wantImgs: 1,
+			wantText:  "describe: " + marker,
+			wantMedia: 1,
 		},
 		{
 			name: "multiple images emit one marker each",
@@ -127,8 +147,17 @@ func TestFormatVisionContent(t *testing.T) {
 				{Type: "text", Text: " and "},
 				{Type: "image_url", ImageURL: &ContentImage{URL: "data:image/png;base64,d29ybGQ="}},
 			},
-			wantText: marker + " and " + marker,
-			wantImgs: 2,
+			wantText:  marker + " and " + marker,
+			wantMedia: 2,
+		},
+		{
+			name: "text and audio",
+			content: []ContentPart{
+				{Type: "text", Text: "transcribe: "},
+				{Type: "input_audio", InputAudio: &InputAudio{Data: "aGVsbG8=", Format: "wav"}},
+			},
+			wantText:  "transcribe: " + marker,
+			wantMedia: 1,
 		},
 		{
 			name: "invalid data URL is skipped",
@@ -137,27 +166,33 @@ func TestFormatVisionContent(t *testing.T) {
 				{Type: "text", Text: "ok"},
 			},
 			wantText: "ok",
-			wantImgs: 0,
+		},
+		{
+			name: "invalid audio data is skipped",
+			content: []ContentPart{
+				{Type: "input_audio", InputAudio: &InputAudio{Data: "!!!not-base64!!!", Format: "wav"}},
+				{Type: "text", Text: "ok"},
+			},
+			wantText: "ok",
 		},
 		{
 			name:     "nil content",
 			content:  nil,
 			wantText: "",
-			wantImgs: 0,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			text, imgs := formatVisionContent(tt.content, marker)
+			text, media := formatMediaContent(tt.content, marker)
 			if text != tt.wantText {
-				t.Errorf("formatVisionContent() text = %q, want %q", text, tt.wantText)
+				t.Errorf("formatMediaContent() text = %q, want %q", text, tt.wantText)
 			}
-			if len(imgs) != tt.wantImgs {
-				t.Fatalf("formatVisionContent() imgs = %d, want %d", len(imgs), tt.wantImgs)
+			if len(media) != tt.wantMedia {
+				t.Fatalf("formatMediaContent() media = %d items, want %d", len(media), tt.wantMedia)
 			}
-			if tt.wantImgs > 0 && string(imgs[0]) != "hello" {
-				t.Errorf("formatVisionContent() img[0] = %q, want decoded payload", imgs[0])
+			if tt.wantMedia > 0 && string(media[0]) != "hello" {
+				t.Errorf("formatMediaContent() media[0] = %q, want decoded payload", media[0])
 			}
 		})
 	}

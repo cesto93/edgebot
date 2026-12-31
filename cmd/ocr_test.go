@@ -154,7 +154,7 @@ func TestRasterizePDFErrors(t *testing.T) {
 	}
 }
 
-func TestOCRResponseText(t *testing.T) {
+func TestAssistantText(t *testing.T) {
 	tests := []struct {
 		name     string
 		messages []llm.Message
@@ -187,18 +187,18 @@ func TestOCRResponseText(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ocrResponseText(tc.messages)
+			got, err := assistantText(tc.messages, "OCR")
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("ocrResponseText() = %q, want error", got)
+					t.Fatalf("assistantText() = %q, want error", got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ocrResponseText() = %v", err)
+				t.Fatalf("assistantText() = %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("ocrResponseText() = %q, want %q", got, tc.want)
+				t.Errorf("assistantText() = %q, want %q", got, tc.want)
 			}
 		})
 	}

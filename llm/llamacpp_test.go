@@ -2,6 +2,8 @@ package llm
 
 import (
 	"testing"
+
+	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
 func TestMaybeNoThink(t *testing.T) {
@@ -49,6 +51,50 @@ func TestMaybeNoThinkEffortNone(t *testing.T) {
 	l = &LlamacppCaller{ThinkEffort: ThinkEffortLow, template: thinkingTemplate}
 	if got := l.maybeNoThink(prompt); got != prompt {
 		t.Errorf("maybeNoThink() with effort low = %q, want unchanged", got)
+	}
+}
+
+// TestRenderJinjaTemplateCohereASR covers the Cohere Transcribe chat
+// template shape (namespace/set in a loop) that libllama's template engine
+// rejects with -1, forcing the pure-Go Jinja fallback.
+func TestRenderJinjaTemplateCohereASR(t *testing.T) {
+	tmpl := "{%- set ns = namespace(task='<|verbatim|><|unklang|>') -%}" +
+		"{%- for message in messages -%}" +
+		"{%- if message['role'] == 'system' -%}{%- set ns.task = message['content'] -%}" +
+		"{%- elif message['role'] == 'user' -%}{{- message['content'] -}}{%- endif -%}" +
+		"{%- endfor -%}" +
+		"{{- '<|startofcontext|><|startoftranscript|><|pnc|>' ~ ns.task -}}"
+
+	tests := []struct {
+		name string
+		msgs []llama.ChatMessage
+		want string
+	}{
+		{
+			name: "default task after user content",
+			msgs: []llama.ChatMessage{llama.NewChatMessage("user", "Transcribe.<__media__>")},
+			want: "Transcribe.<__media__><|startofcontext|><|startoftranscript|><|pnc|><|verbatim|><|unklang|>",
+		},
+		{
+			name: "system message overrides task",
+			msgs: []llama.ChatMessage{
+				llama.NewChatMessage("system", "<|verbatim|><|en|>"),
+				llama.NewChatMessage("user", "<__media__>"),
+			},
+			want: "<__media__><|startofcontext|><|startoftranscript|><|pnc|><|verbatim|><|en|>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := renderJinjaTemplate(tmpl, tt.msgs, true)
+			if got != tt.want {
+				t.Errorf("renderJinjaTemplate() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	if got := renderJinjaTemplate("{% if broken %}", []llama.ChatMessage{llama.NewChatMessage("user", "hi")}, true); got != "" {
+		t.Errorf("renderJinjaTemplate(broken) = %q, want empty on failure", got)
 	}
 }
 
