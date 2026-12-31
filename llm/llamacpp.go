@@ -416,25 +416,20 @@ func (l *LlamacppCaller) generateMedia(ctx context.Context, inp *mediaInput, smp
 }
 
 // generateEncDecMedia evaluates tokenized chunks for an encoder-decoder
-// model. Media chunks are batch-encoded and registered with the encoder
+// model. Each media chunk is batch-encoded and registered with the encoder
 // (ProcessTypeEncode) before any text chunk is decoded: the decoder graph
 // cross-attends to that encoder output and aborts when it is missing.
 // Media consumes no decoder positions; sampling starts from the last text
-// chunk's logits.
+// chunk's logits. One response is generated per media chunk (see below).
 func (l *LlamacppCaller) generateEncDecMedia(ctx context.Context, chunks mtmd.InputChunks, smplr llama.Sampler) ([]Message, error) {
 	nChunks := mtmd.InputChunksSize(chunks)
-
-	mbatch, err := mtmd.BatchInit(l.mtmdCtx)
-	if err != nil {
-		return nil, fmt.Errorf("llamacpp: mtmd batch init: %w", err)
-	}
-	defer mtmd.BatchFree(mbatch)
 
 	// Collect media chunks and remember each one's decoder position offset
 	// (the positions of preceding text chunks), matching the positions
 	// llama-mtmd-cli assigns when it processes chunks in order.
 	lastText := -1
 	mediaPos := make(map[uint64]llama.Pos)
+	var media []uint64
 	var textPos llama.Pos
 	for i := uint64(0); i < nChunks; i++ {
 		chunk := mtmd.InputChunksGet(chunks, i)
@@ -444,55 +439,93 @@ func (l *LlamacppCaller) generateEncDecMedia(ctx context.Context, chunks mtmd.In
 			continue
 		}
 		mediaPos[i] = textPos
-		if res := mtmd.BatchAddChunk(mbatch, chunk); res != mtmd.BatchAddSuccess {
-			return nil, fmt.Errorf("llamacpp: mtmd batch add chunk %d failed: %d", i, res)
-		}
+		media = append(media, i)
 	}
 	if lastText < 0 {
 		return nil, fmt.Errorf("llamacpp: prompt has no text tokens to generate from")
 	}
-	if err := mtmd.BatchEncode(mbatch); err != nil {
-		return nil, fmt.Errorf("llamacpp: mtmd batch encode: %w", err)
-	}
 
-	// Pass 1: register every media chunk with the encoder.
+	// The encoder-decoder cross attention sees one media chunk at a time
+	// (llama-mtmd-cli: "each one gets its own response"), so generate one
+	// response per media chunk and concatenate them. Long audio tokenizes
+	// into several media chunks, and putting them all in one mtmd batch
+	// fails anyway: projectors without batch support (e.g. Cohere audio)
+	// reject a second chunk with BatchAddTooLarge, and a second encode
+	// would overwrite the first chunk's encoder output. Between chunks
+	// the KV memory and sampler are reset, as in llama-mtmd-cli.
 	nEmbdInp := llama.ModelNEmbdInp(l.llm)
-	for i := uint64(0); i < nChunks; i++ {
-		pos, isMedia := mediaPos[i]
-		if !isMedia {
-			continue
-		}
+	var segments []string
+	for seg, mediaIdx := range media {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		default:
 		}
-		if err := l.encodeMediaChunk(mbatch, mtmd.InputChunksGet(chunks, i), pos, nEmbdInp); err != nil {
-			return nil, fmt.Errorf("llamacpp: mtmd encode media chunk %d: %w", i, err)
+		if seg > 0 {
+			mem, err := llama.GetMemory(l.lctx)
+			if err != nil {
+				return nil, fmt.Errorf("llamacpp: mtmd get memory: %w", err)
+			}
+			if err := llama.MemoryClear(mem, true); err != nil {
+				return nil, fmt.Errorf("llamacpp: mtmd clear memory: %w", err)
+			}
+			llama.SamplerReset(smplr)
+		}
+
+		// Encode and register this media chunk with the encoder. One chunk
+		// per batch always succeeds (an empty batch accepts its first
+		// chunk unconditionally); embeddings are only valid while the
+		// batch lives, so register the chunk before freeing it.
+		mbatch, err := mtmd.BatchInit(l.mtmdCtx)
+		if err != nil {
+			return nil, fmt.Errorf("llamacpp: mtmd batch init: %w", err)
+		}
+		chunk := mtmd.InputChunksGet(chunks, mediaIdx)
+		if res := mtmd.BatchAddChunk(mbatch, chunk); res != mtmd.BatchAddSuccess {
+			mtmd.BatchFree(mbatch)
+			return nil, fmt.Errorf("llamacpp: mtmd batch add chunk %d failed: %d", mediaIdx, res)
+		}
+		if err := mtmd.BatchEncode(mbatch); err != nil {
+			mtmd.BatchFree(mbatch)
+			return nil, fmt.Errorf("llamacpp: mtmd batch encode: %w", err)
+		}
+		err = l.encodeMediaChunk(mbatch, chunk, mediaPos[mediaIdx], nEmbdInp)
+		mtmd.BatchFree(mbatch)
+		if err != nil {
+			return nil, fmt.Errorf("llamacpp: mtmd encode media chunk %d: %w", mediaIdx, err)
+		}
+
+		// Decode the text chunks in order, then generate this chunk's
+		// response from the last text chunk's logits.
+		var nPast llama.Pos
+		for i := uint64(0); i < nChunks; i++ {
+			if mtmd.InputChunkGetType(mtmd.InputChunksGet(chunks, i)) != mtmd.InputChunkTypeText {
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			default:
+			}
+			chunk := mtmd.InputChunksGet(chunks, i)
+			newPast := nPast
+			res := mtmd.HelperEvalChunkSingle(l.mtmdCtx, l.lctx, chunk, nPast, 0, int32(l.ctxSize()), int(i) == lastText, &newPast)
+			if res != 0 {
+				return nil, fmt.Errorf("llamacpp: mtmd eval text chunk %d failed: %d", i, res)
+			}
+			nPast = newPast
+		}
+		msgs, err := l.sample(ctx, smplr, int(nPast))
+		if err != nil {
+			return nil, err
+		}
+		if len(msgs) > 0 {
+			if text, ok := msgs[0].Content.(string); ok && strings.TrimSpace(text) != "" {
+				segments = append(segments, strings.TrimSpace(text))
+			}
 		}
 	}
-
-	// Pass 2: decode the text chunks in order.
-	var nPast llama.Pos
-	for i := uint64(0); i < nChunks; i++ {
-		if mtmd.InputChunkGetType(mtmd.InputChunksGet(chunks, i)) != mtmd.InputChunkTypeText {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-		chunk := mtmd.InputChunksGet(chunks, i)
-		newPast := nPast
-		res := mtmd.HelperEvalChunkSingle(l.mtmdCtx, l.lctx, chunk, nPast, 0, int32(l.ctxSize()), int(i) == lastText, &newPast)
-		if res != 0 {
-			return nil, fmt.Errorf("llamacpp: mtmd eval text chunk %d failed: %d", i, res)
-		}
-		nPast = newPast
-	}
-
-	return l.sample(ctx, smplr, int(nPast))
+	return []Message{{Role: "assistant", Content: strings.Join(segments, " ")}}, nil
 }
 
 // encodeMediaChunk registers one batch-encoded media chunk with the encoder
