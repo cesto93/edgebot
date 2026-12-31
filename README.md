@@ -299,7 +299,7 @@ The `llamacpp` provider runs llama.cpp inference **in-process** using the [yzma]
    ```bash
    edgebot runtime install llamacpp
    ```
-   This delegates to the [yzma](https://github.com/hybridgroup/yzma) CLI, which downloads the llama.cpp release pinned by the binding into `~/.edgebot/lib` and picks the CUDA build when `nvidia-smi` is available, then ROCm, then CPU (`--processor` overrides). If `yzma` is not on `PATH`, edgebot builds the matching CLI version into a temporary directory first. `edgebot runtime show` reports the installed runtime and `--force` re-downloads it.
+   This uses the [yzma](https://github.com/hybridgroup/yzma) binding's own download library, so it always stages the llama.cpp release pinned by the version edgebot was built against into `~/.edgebot/lib` and picks the CUDA build when `nvidia-smi` is available, then ROCm, then CPU (`--processor` overrides). No separate `yzma` CLI is needed. `edgebot runtime show` reports the installed runtime and `--force` re-downloads it.
 
 2. Place a GGUF model file in `~/.edgebot/models/llamacpp/`. For example:
    ```bash

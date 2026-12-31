@@ -1,16 +1,13 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	debuginfo "runtime/debug"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -19,19 +16,15 @@ import (
 	"edgebot/config"
 	"edgebot/internal/atomicfile"
 
+	"github.com/hybridgroup/yzma/pkg/download"
 	"github.com/spf13/cobra"
 	"github.com/vladimirvivien/litertlm-go/pkg/libfetch"
 )
 
 // Runtime names used by `edgebot runtime` and by the in-process providers.
 const (
-	runtimeLlamacpp = "llamacpp"
-	runtimeLitertLM = "litertlm"
-
-	// yzmaModule is the llama.cpp binding; `runtime install llamacpp` shells out
-	// to its CLI instead of linking pkg/download (which pulls the cloud SDKs
-	// that go-getter needs) so the edgebot binary stays small.
-	yzmaModule         = "github.com/hybridgroup/yzma"
+	runtimeLlamacpp    = "llamacpp"
+	runtimeLitertLM    = "litertlm"
 	yzmaInstallRecord  = "yzma-install.json"
 	litertlmRecordName = "litertlm-install.json"
 )
@@ -41,24 +34,9 @@ const (
 // 1.0.0, unified liblitert-lm shared library).
 const litertlmRuntimeVersion = libfetch.DefaultVersion
 
-// llamacppSupportedVersion is the latest llama.cpp release supported by the
-// pinned yzma binding, i.e. yzma's download.DefaultVersion without its
-// @sha256 pin. There is no exported equivalent that avoids importing yzma's
-// pkg/download (which pulls in go-getter and triples the binary size), so
-// keep this in step with the yzma dependency in go.mod. A plain
-// `runtime install llamacpp` updates an older staged runtime to this level.
-const llamacppSupportedVersion = "v1.2.0"
-
-// llamacppSupportedBuild is the nightly build that carries the supported
-// release's binaries (the release's nightly-tag.txt). It orders a staged
-// nightly against the supported release without a network lookup, so a
-// nightly newer than it is never downgraded. Bump it with
-// llamacppSupportedVersion.
-const llamacppSupportedBuild = 13368
-
-// execCommandContext runs a command with a context so installs stop on
-// cancellation. Kept as a variable so tests can stub it.
-var execCommandContext = exec.CommandContext
+// llamaNightlyTag resolves a tagged release to the nightly build that
+// carries its binaries. Kept as a variable so tests can stub the lookup.
+var llamaNightlyTag = download.LlamaNightlyTag
 
 type llamacppInstallOptions struct {
 	Version   string
@@ -113,12 +91,10 @@ var runtimeInstallLlamacppCmd = &cobra.Command{
 	Long: `Download the llama.cpp release supported by the pinned yzma binding
 and extract its shared libraries into the edgebot library directory.
 
-The download is delegated to the yzma CLI, which installs the build matching
-the host OS/arch (CUDA is picked when nvidia-smi is available, then ROCm, then
-CPU). When the CLI is not on PATH — or is a different version than the one
-this edgebot binary was built against — the matching CLI is built into a
-temporary directory, so the libraries always match the binding. The
-destination is ~/.edgebot/lib, where the llamacpp
+The download goes through yzma's own download library, so the staged
+release always matches the binding this edgebot binary was built against,
+matched to the host OS/arch (CUDA is picked when nvidia-smi is available,
+then ROCm, then CPU). The destination is ~/.edgebot/lib, where the llamacpp
 provider loads the libraries from. Existing installations are reused, except
 that an older runtime is automatically updated to the latest supported version
 (the release pinned by the yzma binding); pass --force to re-download anyway.`,
@@ -149,7 +125,7 @@ updated to the latest supported version; pass --force to re-download anyway.`,
 
 func init() {
 	f := runtimeInstallLlamacppCmd.Flags()
-	f.StringVar(&llamacppInstallOpts.Version, "version", "", "llama.cpp release tag (default: "+llamacppSupportedVersion+", the release pinned by the yzma binding)")
+	f.StringVar(&llamacppInstallOpts.Version, "version", "", "llama.cpp release tag (default: the release pinned by the yzma binding)")
 	f.StringVar(&llamacppInstallOpts.Processor, "processor", "", "processor to install: cpu, cuda, vulkan, rocm, metal, openvino (default: auto-detect)")
 	f.StringVar(&llamacppInstallOpts.Dir, "dir", "", "destination directory (default ~/.edgebot/lib)")
 	f.BoolVar(&llamacppInstallOpts.Force, "force", false, "re-download even when the libraries are already present")
@@ -170,8 +146,8 @@ func init() {
 }
 
 // runLlamacppInstall stages the llama.cpp runtime and returns the directory
-// containing it. The actual download is the yzma CLI's job, so edgebot only
-// has to point it at the provider's lib directory and verify the result.
+// containing it. The download goes through yzma's own download library, so
+// the staged release is always the one the linked binding pins.
 func runLlamacppInstall(ctx context.Context, out io.Writer, opts llamacppInstallOptions) (string, error) {
 	dir, err := resolveRuntimeDir(runtimeLlamacpp, opts.Dir)
 	if err != nil {
@@ -187,10 +163,13 @@ func runLlamacppInstall(ctx context.Context, out io.Writer, opts llamacppInstall
 		libExists = true
 	}
 
+	// The supported release comes straight from the linked binding, so it
+	// can never drift from the code that loads the libraries.
+	supported := download.DefaultTag()
 	explicit := opts.Version != ""
 	target := opts.Version
 	if !explicit {
-		target = llamacppSupportedVersion
+		target = supported
 	}
 	targetTag := pinTag(target)
 
@@ -209,7 +188,7 @@ func runLlamacppInstall(ctx context.Context, out io.Writer, opts llamacppInstall
 			if targetTag != installedTag {
 				needsInstall, update = true, true
 			}
-		case llamaVersionBehind(installedTag, targetTag):
+		case supported != "" && llamaVersionBehind(installedTag, targetTag, supportedBuild(installedTag, targetTag)):
 			needsInstall, update = true, true
 		}
 	}
@@ -221,30 +200,32 @@ func runLlamacppInstall(ctx context.Context, out io.Writer, opts llamacppInstall
 		fmt.Fprintf(out, "Updating llama.cpp %s -> %s\n", installedTag, targetTag)
 	}
 
-	yzmaBin, cleanup, err := yzmaBinary(ctx, out)
+	// Pick the build for the host the same way the yzma CLI does: CUDA when
+	// nvidia-smi is available, then ROCm, then CPU.
+	processor := opts.Processor
+	var cudaVersion string
+	if processor == "" || processor == download.CUDA.String() {
+		if cuda, detected := download.HasCUDA(); cuda {
+			cudaVersion = detected
+			if processor == "" {
+				processor = download.CUDA.String()
+			}
+		} else if processor == "" {
+			processor = download.CPU.String()
+			if rocm, version := download.HasROCm(); rocm {
+				processor = download.ROCm.String()
+				fmt.Fprintf(out, "ROCm detected (version %s), using ROCm build\n", version)
+			}
+		}
+	}
+
+	verify, err := download.ParseVerifyPolicy(opts.Verify)
 	if err != nil {
-		return "", err
-	}
-	defer cleanup()
-
-	args := []string{"install", "--lib", dir}
-	if opts.Force || update {
-		args = append(args, "--upgrade")
-	}
-	if opts.Version != "" {
-		args = append(args, "--version", opts.Version)
-	}
-	if opts.Processor != "" {
-		args = append(args, "--processor", opts.Processor)
-	}
-	if opts.Verify != "" {
-		args = append(args, "--verify", opts.Verify)
+		return "", fmt.Errorf("verify policy: %w", err)
 	}
 
-	cmd := execCommandContext(ctx, yzmaBin, args...)
-	cmd.Stdout = out
-	cmd.Stderr = out
-	if err := cmd.Run(); err != nil {
+	if err := download.GetWithContext(ctx, runtime.GOARCH, runtime.GOOS, processor, opts.Version, dir,
+		download.ProgressTracker, download.WithVerify(verify), download.WithCUDAVersion(cudaVersion)); err != nil {
 		return "", fmt.Errorf("install llama.cpp: %w", err)
 	}
 
@@ -344,107 +325,6 @@ func runLitertLMInstall(ctx context.Context, out io.Writer, opts litertlmInstall
 	}
 	fmt.Fprintf(out, "LiteRT-LM runtime ready: %s\n", mainLib)
 	return installed, nil
-}
-
-// yzmaBinary returns the yzma CLI path. A CLI found on PATH is used only when
-// it reports the version edgebot was built against: its pinned llama.cpp
-// release is what `yzma install` (no --version) stages, so a stale CLI would
-// install an older runtime than edgebot supports. Otherwise the matching
-// CLI is built into a temporary GOBIN; the returned cleanup removes it.
-func yzmaBinary(ctx context.Context, out io.Writer) (path string, cleanup func(), err error) {
-	noop := func() {}
-	cliErr := ""
-	if bin, lookErr := exec.LookPath("yzma"); lookErr == nil {
-		version := yzmaDependencyVersion()
-		if version == "" {
-			// The build doesn't record the yzma version; nothing to
-			// compare against, so keep trusting the CLI on PATH.
-			return bin, noop, nil
-		}
-		if cliVersion, err := yzmaCLIVersion(ctx, bin); err == nil {
-			if cliVersion == version {
-				return bin, noop, nil
-			}
-			fmt.Fprintf(out, "yzma CLI %s on PATH does not match the runtime edgebot was built against (%s)\n", cliVersion, version)
-		} else {
-			fmt.Fprintf(out, "could not read the version of the yzma CLI on PATH (%v)\n", err)
-			cliErr = "not trusted"
-		}
-	} else {
-		cliErr = "not found"
-	}
-
-	version := yzmaDependencyVersion()
-	if version == "" {
-		return "", nil, fmt.Errorf("yzma CLI %s in PATH and its version is not recorded in the edgebot build: install it with `go install %s@latest`", cliErr, yzmaModule)
-	}
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		if cliErr == "not found" {
-			return "", nil, fmt.Errorf("yzma CLI not found in PATH and the Go toolchain needed to install %s@%s is unavailable: %w", yzmaModule, version, err)
-		}
-		return "", nil, fmt.Errorf("a matching yzma CLI is unavailable and the Go toolchain needed to install %s@%s is unavailable: install it with `go install %s@%s`: %w", yzmaModule, version, yzmaModule, version, err)
-	}
-
-	tmp, err := os.MkdirTemp("", "edgebot-yzma-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("create yzma install dir: %w", err)
-	}
-	cleanup = func() { _ = os.RemoveAll(tmp) }
-
-	fmt.Fprintf(out, "installing %s %s into a temporary directory ...\n", yzmaModule, version)
-	cmd := execCommandContext(ctx, goBin, "install", yzmaModule+"@"+version)
-	cmd.Env = append(os.Environ(), "GOBIN="+tmp)
-	cmd.Stdout = out
-	cmd.Stderr = out
-	if err := cmd.Run(); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("install yzma %s: %w", version, err)
-	}
-
-	bin := filepath.Join(tmp, "yzma")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	if _, err := os.Stat(bin); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("yzma binary not found after install: %w", err)
-	}
-	return bin, cleanup, nil
-}
-
-// yzmaCLIVersion reports the version of the yzma CLI at bin, from its
-// `version` command ("yzma version 1.34.0").
-func yzmaCLIVersion(ctx context.Context, bin string) (string, error) {
-	cmd := execCommandContext(ctx, bin, "version")
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	fields := strings.Fields(buf.String())
-	for i, f := range fields {
-		if f == "version" && i+1 < len(fields) {
-			return "v" + strings.TrimPrefix(fields[i+1], "v"), nil
-		}
-	}
-	return "", fmt.Errorf("unexpected version output: %q", strings.TrimSpace(buf.String()))
-}
-
-// yzmaDependencyVersion reports the yzma version recorded in the edgebot build
-// info, so the CLI always matches the binding that will load the libraries.
-func yzmaDependencyVersion() string {
-	info, ok := debuginfo.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == yzmaModule {
-			return dep.Version
-		}
-	}
-	return ""
 }
 
 // runtimeStatus is one row of `edgebot runtime show`.
@@ -761,13 +641,37 @@ func llamaNightlyBuild(tag string) (build int, ok bool) {
 	return n, true
 }
 
+// supportedBuild returns the nightly build carrying the supported release's
+// binaries, so a staged nightly can be ordered against it. It needs one
+// lookup, so it only runs when the staged tag is a nightly and the supported
+// tag is a tagged release; it returns 0 when it cannot be told (the caller
+// then treats the supported release as newer).
+func supportedBuild(installed, supported string) int {
+	if _, ok := llamaNightlyBuild(installed); !ok {
+		return 0
+	}
+	if _, ok := llamaNightlyBuild(supported); ok {
+		return 0
+	}
+	upstream, err := llamaNightlyTag(supported)
+	if err != nil {
+		return 0
+	}
+	build, ok := llamaNightlyBuild(upstream)
+	if !ok {
+		return 0
+	}
+	return build
+}
+
 // llamaVersionBehind reports whether the staged llama.cpp tag is behind the
 // latest supported one. Tags from the two llama.cpp schemes (nightly "b13368"
-// vs release "v1.2.0") are ordered by their build numbers, so a staged
-// nightly is never downgraded; anything else that cannot be ordered counts
-// as behind, and a plain install stages the supported release. Pin another
-// release with --version --force.
-func llamaVersionBehind(installed, supported string) bool {
+// vs release "v1.2.0") are ordered by their build numbers (supportedBuild),
+// so a staged nightly that is newer than the supported release is never
+// downgraded; anything else that cannot be ordered counts as behind, and a
+// plain install stages the supported release. Pin another release with
+// --version --force.
+func llamaVersionBehind(installed, supported string, supportedBuild int) bool {
 	installed, supported = pinTag(installed), pinTag(supported)
 	if installed == "" || installed == supported {
 		return installed == ""
@@ -778,7 +682,10 @@ func llamaVersionBehind(installed, supported string) bool {
 	case ibOK && sbOK:
 		return ib < sb
 	case ibOK && !sbOK:
-		return ib < llamacppSupportedBuild
+		if supportedBuild > 0 {
+			return ib < supportedBuild
+		}
+		return true
 	case sbOK && !ibOK:
 		// The supported release is a nightly, so it wins over an
 		// installed tagged release whose binaries predate it.

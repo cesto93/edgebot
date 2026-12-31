@@ -3,9 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -161,47 +159,5 @@ func TestRunLlamacppInstallReusesExistingLibrary(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "already installed") {
 		t.Errorf("output = %q, want already-installed message", out.String())
-	}
-}
-
-func TestYzmaBinaryInstallsMatchingCLIWhenMissing(t *testing.T) {
-	pathDir := t.TempDir()
-	fakeGo := filepath.Join(pathDir, "go")
-	script := "#!/bin/sh\n: > \"$GOBIN/yzma\"\n"
-	if err := os.WriteFile(fakeGo, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", pathDir)
-	t.Setenv("GOBIN", "")
-
-	origExec := execCommandContext
-	defer func() { execCommandContext = origExec }()
-	execCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		return exec.CommandContext(ctx, name, args...)
-	}
-
-	bin, cleanup, err := yzmaBinary(context.Background(), io.Discard)
-	if err != nil {
-		t.Fatalf("yzmaBinary() error = %v", err)
-	}
-	dir := filepath.Dir(bin)
-	if _, err := os.Stat(bin); err != nil {
-		t.Errorf("yzmaBinary() = %q, stat error = %v", bin, err)
-	}
-	cleanup()
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Errorf("cleanup left %s behind (err = %v)", dir, err)
-	}
-}
-
-func TestYzmaBinaryWithoutCLIOrGoFails(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-
-	_, _, err := yzmaBinary(context.Background(), io.Discard)
-	if err == nil {
-		t.Fatal("yzmaBinary() = nil error, want a missing-CLI error")
-	}
-	if !strings.Contains(err.Error(), "yzma CLI not found") {
-		t.Errorf("yzmaBinary() error = %q, want a missing-CLI hint", err)
 	}
 }
