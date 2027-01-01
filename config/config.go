@@ -668,8 +668,8 @@ func (m ModelInfo) ModelType() string {
 }
 
 var GeminiModels = []ModelInfo{
-	{Name: "gemini-3.7-flash", Provider: "gemini", InputTypes: []string{"text", "image", "audio"}},
-	{Name: "gemini-3.5-flash-lite", Provider: "gemini", InputTypes: []string{"text", "image", "audio"}},
+	{Name: "gemini-3.8-flash", Provider: "gemini", InputTypes: []string{"text", "image", "audio"}},
+	{Name: "gemini-4-hydrogen", Provider: "gemini", InputTypes: []string{"text", "image", "audio"}},
 	{Name: "gemma-4-31b-it", Provider: "gemini", InputTypes: []string{"text", "image"}},
 	{Name: "gemma-4-26b-a4b-it", Provider: "gemini", InputTypes: []string{"text", "image"}},
 }
