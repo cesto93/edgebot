@@ -465,8 +465,7 @@ func SaveConfig(cfg *Config) error {
 }
 
 func lookupModelInfo(modelName string) *ModelInfo {
-	allModels := append([]ModelInfo{}, GeminiModels...)
-	allModels = append(allModels, getOpenRouterModelsFunc()...)
+	allModels := append([]ModelInfo{}, getOpenRouterModelsFunc()...)
 	for _, m := range allModels {
 		if m.Name == modelName {
 			return &m
@@ -493,8 +492,6 @@ func SaveModelWithProvider(modelName, provider string) error {
 	cfg.LLM.Model = modelName
 	if provider != "" {
 		cfg.LLM.Provider = provider
-	} else if modelInList(modelName, GeminiModels) {
-		cfg.LLM.Provider = "gemini"
 	} else if IsLitertLMModel(modelName) {
 		cfg.LLM.Provider = "litertlm"
 	} else if modelInList(modelName, getOpenRouterModelsFunc()) {
@@ -665,13 +662,6 @@ func (m ModelInfo) ModelType() string {
 		return ModelTypeASR
 	}
 	return ModelTypeLLM
-}
-
-var GeminiModels = []ModelInfo{
-	{Name: "gemini-3.8-flash", Provider: "gemini", InputTypes: []string{"text", "image", "audio"}},
-	{Name: "gemini-4-hydrogen", Provider: "gemini", InputTypes: []string{"text", "image", "audio"}},
-	{Name: "gemma-4-31b-it", Provider: "gemini", InputTypes: []string{"text", "image"}},
-	{Name: "gemma-4-26b-a4b-it", Provider: "gemini", InputTypes: []string{"text", "image"}},
 }
 
 // GetLitertLMModels lists the native LiteRT-LM models available on disk by
@@ -967,7 +957,6 @@ func GetAllAvailableModels() []ModelInfo {
 	if ollamaModels, err := getAvailableModelsFunc(); err == nil {
 		models = append(models, ollamaModels...)
 	}
-	models = append(models, GeminiModels...)
 	models = append(models, getOpenRouterModelsFunc()...)
 	models = append(models, GetLitertLMModels()...)
 	models = append(models, GetLlamacppModels()...)
@@ -977,8 +966,10 @@ func GetAllAvailableModels() []ModelInfo {
 
 // GetLocalModels returns the models available locally: the Ollama models
 // installed on the local Ollama server plus the on-disk LiteRT-LM and
-// llamacpp models. The Gemini and OpenRouter cloud catalogues are excluded,
-// so listing local models needs no remote fetch.
+// llamacpp models. The OpenRouter cloud catalogue is excluded, so listing
+// local models needs no remote fetch. Gemini has no catalogue at all (no
+// hardcoded model list): set the model explicitly (`--provider gemini
+// --model <name>`).
 func GetLocalModels() []ModelInfo {
 	var models []ModelInfo
 	if ollamaModels, err := getAvailableModelsFunc(); err == nil {

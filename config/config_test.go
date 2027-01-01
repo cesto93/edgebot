@@ -635,28 +635,6 @@ func TestGetLitertLMModels(t *testing.T) {
 	}
 }
 
-func TestModelInListGemini(t *testing.T) {
-	tests := []struct {
-		model string
-		want  bool
-	}{
-		{"gemini-3.7-flash", true},
-		{"gemini-3.5-flash-lite", true},
-		{"gemma-4-31b-it", true},
-		{"gemma-4-26b-a4b-it", true},
-		{"other-model", false},
-		{"", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.model, func(t *testing.T) {
-			if got := modelInList(tt.model, GeminiModels); got != tt.want {
-				t.Errorf("modelInList(%q, GeminiModels) = %v, want %v", tt.model, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestGetEnvPaths(t *testing.T) {
 	origUserConfigDirFunc := userConfigDirFunc
 	userConfigDirFunc = func() (string, error) {
@@ -838,15 +816,21 @@ func TestEnsureCommandsDir(t *testing.T) {
 }
 
 func TestLookupModelInfo(t *testing.T) {
+	origModels := getAvailableModelsFunc
+	getAvailableModelsFunc = func() ([]ModelInfo, error) {
+		return []ModelInfo{{Name: "test-model", Provider: "ollama"}}, nil
+	}
+	defer func() { getAvailableModelsFunc = origModels }()
+
 	tests := []struct {
 		name     string
 		wantNil  bool
 		wantName string
 	}{
 		{
-			name:     "gemini model found",
+			name:     "known model found",
 			wantNil:  false,
-			wantName: "gemini-3.7-flash",
+			wantName: "test-model",
 		},
 		{
 			name:    "unknown model not found",

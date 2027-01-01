@@ -60,7 +60,7 @@ Verify before finishing: `gofmt`, `go vet`, build, tests, `make lint`, `make dup
 
 ### OpenAI-compatible (Ollama/Gemini/OpenRouter)
 - `OpenAICaller`: 60s default timeout (`LLM_TIMEOUT`/`ProviderConfig.Timeout`), retries 429/5xx/transport twice with jittered backoff (honors `Retry-After`, cap 30s, ctx-cancel stops), 10-hop tool limit, 10 MiB `LimitReader`, `response_format` omitted after hop 0, explicit `Body.Close` (no defer-in-loop), usage persisted via `stats.RecordUsage`. Provider recorded from config, not URL sniffing.
-- Ollama models fetched over plain HTTP from `OLLAMA_HOST/api/tags` — the `github.com/ollama/ollama` module was dropped (govulncheck server CVEs); don't re-add it. OpenRouter free models fetched live, 10-min mutex cache (lock not held during fetch), filtered by zero pricing + `input_modalities` (audio-only excluded).
+- Ollama models fetched over plain HTTP from `OLLAMA_HOST/api/tags` — the `github.com/ollama/ollama` module was dropped (govulncheck server CVEs); don't re-add it. OpenRouter free models fetched live, 10-min mutex cache (lock not held during fetch), filtered by zero pricing + `input_modalities` (audio-only excluded). Gemini has NO hardcoded model catalogue: its models never appear in `edgebot models`/`GetAllAvailableModels`/`LookupModelInfo` and the provider is never auto-detected from a model name — set it explicitly (`--provider gemini --model <name>` / `LLM_PROVIDER`+`LLM_MODEL`); `SaveModelWithProvider`/`LoadConfig` then fall back to text-only input types. Don't re-add a static Gemini list (it went stale and broke `TestModelInListGemini`/`TestLookupModelInfo`).
 
 ## Models / GGUF
 
