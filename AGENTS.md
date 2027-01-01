@@ -70,6 +70,7 @@ Verify before finishing: `gofmt`, `go vet`, build, tests, `make lint`, `make dup
 ## TUI (`cmd/shell*.go`)
 
 - Transcript is a `bubbles/viewport`; `View` word-wraps to terminal width (`wrapShellText`, 80 fallback) because Bubbletea alt-screen clips rather than soft-wraps. `transcriptBody` memoizes rendering keyed on count/width/menu/selection — any count change (incl. reset) invalidates; don't re-wrap per keystroke.
+- Charm is v2 (`charm.land/{bubbletea,bubbles,lipgloss}/v2`, not the deprecated `github.com/charmbracelet/*` v1 modules): `View() tea.View` via `shellView` (AltScreen + `MouseModeCellMotion` are declarative there, no program options), keys are `tea.KeyPressMsg` matched on `msg.String()` (`"esc"`, `"pgup"`, `"shift+up"`, `"ctrl+c"`…), viewport uses `New(WithWidth/WithHeight)` + `SetWidth/SetHeight`/`Width()`/`Height()`.
 - `appendLLMResult` strips think leakage (`stripThinkBlock`: think blocks, Gemma `<|channel>` tokens, sentinels) for DISPLAY only — API history keeps original content. `/` commands: help, get-config, config, models, agent, reset, add-cmd, exit, quit. `@filepath` attaches images (base64).
 - Shared final-text extraction: `cmd/llm_result.go lastAssistantText` (also used by `commit`) — don't re-inline the no/empty-response tail. Structured responses share `structuredResponseFormat`/`prettyJSONOrRaw` (`cmd/structured_helpers.go`).
 

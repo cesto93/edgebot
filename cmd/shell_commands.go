@@ -11,7 +11,7 @@ import (
 	"edgebot/config"
 	"edgebot/llm"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 func (m *ShellModel) handleSubmit() (tea.Model, tea.Cmd) {

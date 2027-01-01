@@ -7,7 +7,8 @@ import (
 
 	"edgebot/llm"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func (m *ShellModel) viewWidth() int {
@@ -294,7 +295,7 @@ func (m *ShellModel) scrollHint() string {
 	if !m.ready {
 		return ""
 	}
-	if m.viewport.TotalLineCount() <= m.viewport.Height {
+	if m.viewport.TotalLineCount() <= m.viewport.Height() {
 		return ""
 	}
 	if m.followOutput {
@@ -304,9 +305,18 @@ func (m *ShellModel) scrollHint() string {
 	return "PgUp/PgDn scroll • End follows latest"
 }
 
-func (m *ShellModel) View() string {
+// shellView builds the declarative v2 view: alt screen + cell-motion mouse
+// (the v1 tea.WithAltScreen/WithMouseCellMotion program options).
+func shellView(content string) tea.View {
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
+func (m *ShellModel) View() tea.View {
 	if m.quitting {
-		return fmt.Sprintf("%sGoodbye!%s\n", systemStyle.Render(""), "")
+		return shellView(fmt.Sprintf("%sGoodbye!%s\n", systemStyle.Render(""), ""))
 	}
 
 	m.mu.Lock()
@@ -318,7 +328,7 @@ func (m *ShellModel) View() string {
 	footer := m.renderFooter()
 
 	if !m.ready || m.height <= 0 {
-		return body + footer
+		return shellView(body + footer)
 	}
 
 	// New turns re-attach the tail so answers stay visible.
@@ -327,18 +337,18 @@ func (m *ShellModel) View() string {
 		m.lastMsgCount = len(msgs)
 	}
 
-	m.viewport.Width = w
+	m.viewport.SetWidth(w)
 	m.viewport.SetContent(body)
 	h := m.height - lipgloss.Height(footer) - 1
 	if h < 1 {
 		h = 1
 	}
-	m.viewport.Height = h
+	m.viewport.SetHeight(h)
 	if m.followOutput {
 		m.viewport.GotoBottom()
 	}
 
-	return m.viewport.View() + "\n" + footer
+	return shellView(m.viewport.View() + "\n" + footer)
 }
 
 func (m *ShellModel) renderMenu(sb *strings.Builder) {

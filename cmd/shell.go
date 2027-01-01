@@ -8,10 +8,10 @@ import (
 	"edgebot/llm"
 	"edgebot/service"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 var (
@@ -215,11 +215,11 @@ func (m *ShellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if h < 1 {
 				h = 1
 			}
-			m.viewport = viewport.New(msg.Width, h)
+			m.viewport = viewport.New(viewport.WithWidth(msg.Width), viewport.WithHeight(h))
 			m.ready = true
 			m.followOutput = true
 		} else {
-			m.viewport.Width = msg.Width
+			m.viewport.SetWidth(msg.Width)
 		}
 		return m, nil
 
@@ -232,38 +232,38 @@ func (m *ShellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if m.waitingConfirm {
 			return m.handleConfirmationKeys(msg)
 		}
 
-		switch msg.Type {
-		case tea.KeyCtrlC, tea.KeyCtrlD:
+		switch msg.String() {
+		case "ctrl+c", "ctrl+d":
 			m.quitting = true
 			return m, tea.Quit
 
-		case tea.KeyEnter:
+		case "enter":
 			return m.handleEnterKey()
 
-		case tea.KeyPgUp:
+		case "pgup":
 			return m.scrollTranscript(-1)
 
-		case tea.KeyPgDown:
+		case "pgdown":
 			return m.scrollTranscript(1)
 
-		case tea.KeyShiftUp:
+		case "shift+up":
 			return m.scrollLines(-3)
 
-		case tea.KeyShiftDown:
+		case "shift+down":
 			return m.scrollLines(3)
 
-		case tea.KeyHome:
+		case "home":
 			return m.jumpTranscript(true)
 
-		case tea.KeyEnd:
+		case "end":
 			return m.jumpTranscript(false)
 
-		case tea.KeyUp:
+		case "up":
 			if m.menu.kind != menuNone {
 				return m.handleMenuNav(-1)
 			}
@@ -272,7 +272,7 @@ func (m *ShellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m.navigateHistory(1)
 
-		case tea.KeyDown:
+		case "down":
 			if m.menu.kind != menuNone {
 				return m.handleMenuNav(1)
 			}
@@ -281,10 +281,10 @@ func (m *ShellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m.navigateHistory(-1)
 
-		case tea.KeyTab:
+		case "tab":
 			return m.handleAutocomplete()
 
-		case tea.KeyEscape:
+		case "esc":
 			return m.handleEscapeKey()
 		}
 
@@ -305,7 +305,7 @@ func (m *ShellModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *ShellModel) handleConfirmationKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *ShellModel) handleConfirmationKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	answer := func(ok bool) (tea.Model, tea.Cmd) {
 		m.mu.Lock()
 		m.waitingConfirm = false
@@ -316,14 +316,12 @@ func (m *ShellModel) handleConfirmationKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		}
 		return m, nil
 	}
-	switch msg.Type {
-	case tea.KeyEnter, tea.KeyEscape:
-		return answer(false)
-	}
 	switch msg.String() {
-	case "y", "Y":
+	case "enter", "esc":
+		return answer(false)
+	case "y", "Y", "shift+y":
 		return answer(true)
-	case "n", "N":
+	case "n", "N", "shift+n":
 		return answer(false)
 	}
 	return m, nil
@@ -453,7 +451,8 @@ func RunShell() error {
 		return fmt.Errorf("failed to create shell model: %w", err)
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	// AltScreen/MouseMode are declarative in v2: see shellView in shell_render.go.
+	p := tea.NewProgram(m)
 	m.SetProgram(p)
 
 	_, err = p.Run()
